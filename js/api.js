@@ -16,6 +16,15 @@ const API = (() => {
   const isDemo = () => getActiveEndpoints().length === 0;
   let session = null; // {token, user, apiUrl}
 
+  function getEndpointForSection(sec) {
+    if (!sec || !CONFIG.API_URLS) return null;
+    const norm = String(sec).trim().toLowerCase();
+    for (const [k, url] of Object.entries(CONFIG.API_URLS)) {
+      if (k.toLowerCase() === norm && url && typeof url === 'string') return url.trim();
+    }
+    return null;
+  }
+
   function load() {
     try { session = JSON.parse(localStorage.getItem('bs_session') || 'null'); } catch (e) { session = null; }
     return session;
@@ -24,7 +33,13 @@ const API = (() => {
   function logout() { session = null; localStorage.removeItem('bs_session'); }
 
   async function call(action, payload = {}, overrideUrl = null) {
-    const url = overrideUrl || (session && session.apiUrl) || (pending && pending.apiUrl) || (getActiveEndpoints()[0] && getActiveEndpoints()[0].url);
+    let url = overrideUrl;
+    if (!url && session && session.user && session.user.seccion) {
+      url = getEndpointForSection(session.user.seccion);
+    }
+    if (!url) {
+      url = (session && session.apiUrl) || (pending && pending.apiUrl) || (getActiveEndpoints()[0] && getActiveEndpoints()[0].url);
+    }
     if (!url) throw new Error('Servidor no configurado');
     const r = await fetch(url, {
       method: 'POST',
@@ -65,7 +80,19 @@ const API = (() => {
       })
     );
 
-    const successful = attempts.find(a => a.status === 'fulfilled' && a.value && a.value.ok);
+    // Priorizar el endpoint que coincida exactamente con la sección del usuario
+    const matching = attempts.find(a => {
+      if (a.status !== 'fulfilled' || !a.value || !a.value.ok) return false;
+      const u = a.value.user;
+      if (!u) return false;
+      if (u.seccion && a.value.section && u.seccion.toLowerCase() === a.value.section.toLowerCase()) return true;
+      if (u.asignados && Array.isArray(u.asignados) && u.asignados.length && a.value.section) {
+        return u.asignados.some(sec => sec.toLowerCase() === a.value.section.toLowerCase());
+      }
+      return false;
+    });
+
+    const successful = matching || attempts.find(a => a.status === 'fulfilled' && a.value && a.value.ok);
     if (!successful) {
       const specificErr = attempts.find(a => a.status === 'rejected' && a.reason && !String(a.reason.message).includes('incorrectos'));
       if (specificErr) throw specificErr.reason;
@@ -73,11 +100,12 @@ const API = (() => {
     }
 
     const j = successful.value;
+    const finalApiUrl = (j.user && j.user.seccion && getEndpointForSection(j.user.seccion)) || j.apiUrl;
     if (j.needsPassword) {
-      pending = { email, user: j.user, setupToken: j.setupToken, apiUrl: j.apiUrl };
+      pending = { email, user: j.user, setupToken: j.setupToken, apiUrl: finalApiUrl };
       return { needsPassword: true, user: j.user };
     }
-    save({ token: j.token, user: j.user, apiUrl: j.apiUrl });
+    save({ token: j.token, user: j.user, apiUrl: finalApiUrl });
     return { needsPassword: false };
   }
 
@@ -277,8 +305,17 @@ const API = (() => {
     }
     return n;
   }
-  async function scoutRecords(email) {
+  async function scoutRecords(email, seccion = null) {
     if (isDemo()) return (await localRecords(email)).filter(r => !r.deleted);
+    const targetUrl = getEndpointForSection(seccion);
+    if (targetUrl) {
+      try {
+        const j = await call('scoutRecords', { email }, targetUrl);
+        if (j && j.ok && Array.isArray(j.records)) {
+          return j.records.filter(r => !r.deleted);
+        }
+      } catch (e) {}
+    }
     const endpoints = getActiveEndpoints();
     for (const ep of endpoints) {
       try {
@@ -291,11 +328,18 @@ const API = (() => {
     return [];
   }
 
-  async function updateScoutRecord(email, record) {
+  async function updateScoutRecord(email, record, seccion = null) {
     if (isDemo()) {
       record.updated = Date.now();
       await DB.put('records', { ...record, key: email + '|' + record.id, owner: email, dirty: false });
       return { ok: true };
+    }
+    const targetUrl = getEndpointForSection(seccion);
+    if (targetUrl) {
+      try {
+        const j = await call('updateScoutRecord', { email, record }, targetUrl);
+        if (j && j.ok) return j;
+      } catch (e) {}
     }
     const endpoints = getActiveEndpoints();
     for (const ep of endpoints) {
@@ -307,10 +351,17 @@ const API = (() => {
     throw new Error('No se pudo guardar la validación en el servidor');
   }
 
-  async function deleteScoutRecord(email, id) {
+  async function deleteScoutRecord(email, id, seccion = null) {
     if (isDemo()) {
       await DB.delete('records', email + '|' + id);
       return { ok: true };
+    }
+    const targetUrl = getEndpointForSection(seccion);
+    if (targetUrl) {
+      try {
+        const j = await call('deleteScoutRecord', { email, id }, targetUrl);
+        if (j && j.ok) return j;
+      } catch (e) {}
     }
     const endpoints = getActiveEndpoints();
     for (const ep of endpoints) {

@@ -157,9 +157,75 @@ function rolName(u) {
   return map[u.seccion] || 'Scout';
 }
 
-// ---------------- SCOUTER ----------------
+// ---------------- SCOUTER / ADMINISTRACIÓN ----------------
+function scouterTabBar(activeTab) {
+  const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
+  const tabs = isGlobal ? [
+    { id: 'membresia', label: '👥 Membresía', fn: viewScouter },
+    { id: 'ciclos', label: '🔄 Ciclos de Programa', fn: viewCiclosConsolidados },
+    { id: 'informes', label: '📊 Informes Mensuales', fn: viewInformesMensuales },
+    { id: 'calendario', label: '📅 Calendario', fn: viewCalendario }
+  ] : [
+    { id: 'membresia', label: '👥 Membresía', fn: viewScouter },
+    { id: 'programa', label: '📋 Programa Semanal', fn: viewProgramaSemanal },
+    { id: 'informes', label: '📊 Informe Mensual', fn: viewInformesMensuales },
+    { id: 'calendario', label: '📅 Calendario', fn: viewCalendario }
+  ];
+
+  return `
+    <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:10px;margin-bottom:14px;border-bottom:1px solid var(--bd);-webkit-overflow-scrolling:touch">
+      ${tabs.map(t => `
+        <button class="btn ${activeTab === t.id ? '' : 'sec'}" data-nav-tab="${t.id}" style="padding:7px 13px;font-size:13px;white-space:nowrap;font-weight:600;border-radius:10px">
+          ${t.label}
+        </button>
+      `).join('')}
+    </div>
+  `;
+}
+
+function bindTabBarEvents() {
+  const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
+  document.querySelectorAll('[data-nav-tab]').forEach(btn => {
+    btn.onclick = () => {
+      const tab = btn.dataset.navTab;
+      if (tab === 'membresia') viewScouter();
+      else if (tab === 'ciclos') viewCiclosConsolidados();
+      else if (tab === 'programa') viewProgramaSemanal();
+      else if (tab === 'informes') viewInformesMensuales();
+      else if (tab === 'calendario') viewCalendario();
+    };
+  });
+}
+
+function filterScouts(list) {
+  const q = (S.searchQuery || '').trim().toLowerCase();
+  const sec = S.secFilter || 'all';
+  return list.filter(s => {
+    const isInactive = s.rol === 'inactivo';
+    if (sec === 'inactivo') {
+      if (!isInactive) return false;
+    } else if (sec !== 'all') {
+      if (isInactive) return false;
+      if ((s.seccion || '').toLowerCase() !== sec.toLowerCase()) return false;
+    } else {
+      if (isInactive) return false; // Por defecto 'all' oculta inactivos
+    }
+    if (q) {
+      const nameMatch = (s.nombre || '').toLowerCase().includes(q);
+      const emailMatch = (s.email || '').toLowerCase().includes(q);
+      const secMatch = (s.seccion || '').toLowerCase().includes(q);
+      return nameMatch || emailMatch || secMatch;
+    }
+    return true;
+  });
+}
+
 function renderScoutList(list) {
-  return list.map(s => {
+  const filtered = filterScouts(list);
+  if (!filtered.length) {
+    return `<div style="padding:16px;text-align:center;color:var(--mut)">No se encontraron integrantes con los filtros seleccionados.</div>`;
+  }
+  return filtered.map(s => {
     const hasEm = !!s.email;
     const isInactive = s.rol === 'inactivo';
     const sub = isInactive
@@ -169,7 +235,7 @@ function renderScoutList(list) {
         : `<span style="color:#b45309;font-weight:600">⚠️ Sin correo asignado</span> · ${s.seccion || 'Sin sección calculada'}`);
     return `
       <div class="sc-row" style="align-items:center;gap:6px;flex-wrap:wrap;${isInactive ? 'opacity:0.75' : ''}">
-        <button class="rec" data-sc="${esc(s.email)}" data-nm="${esc(s.nombre)}" data-rol="${esc(s.rol || 'scout')}" style="--c:${isInactive ? '#64748b' : '#3b1d8a'};flex:1;min-width:220px">
+        <button class="rec" data-sc="${esc(s.email)}" data-nm="${esc(s.nombre)}" data-sec="${esc(s.seccion || '')}" data-rol="${esc(s.rol || 'scout')}" style="--c:${isInactive ? '#64748b' : '#3b1d8a'};flex:1;min-width:220px">
           <div class="t"><b>${esc(s.nombre)}</b><small>${sub}</small></div>
         </button>
         <div style="display:flex;gap:6px;align-items:center">
@@ -183,16 +249,63 @@ function renderScoutList(list) {
 async function viewScouter() {
   setHeader(); app().className = '';
   const cached = S.scouts || [];
+  const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
+  
+  // Contadores por sección
+  const activeScouts = cached.filter(s => s.rol !== 'inactivo');
+  const countAll = activeScouts.length;
+  const countManada = activeScouts.filter(s => (s.seccion || '').toLowerCase() === 'manada').length;
+  const countTropa = activeScouts.filter(s => (s.seccion || '').toLowerCase() === 'tropa').length;
+  const countComunidad = activeScouts.filter(s => (s.seccion || '').toLowerCase() === 'comunidad').length;
+  const countClan = activeScouts.filter(s => (s.seccion || '').toLowerCase() === 'clan').length;
+  const countInac = cached.filter(s => s.rol === 'inactivo').length;
+
   app().innerHTML = `
+    ${scouterTabBar('membresia')}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-      <h2 style="margin:0">Integrantes asignados</h2>
+      <h2 style="margin:0">Membresía e Integrantes</h2>
       <div style="display:flex;gap:6px">
         <button class="btn sec" id="btnRefreshScouts" style="padding:8px 12px;font-size:14px" title="Recargar lista">🔄</button>
         <button class="btn" id="btnAddUser" style="padding:8px 14px;font-size:14px">➕ Registrar integrante</button>
       </div>
     </div>
+
+    <!-- Barra de búsqueda y filtros -->
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
+      <input type="text" id="scoutSearch" placeholder="🔍 Buscar por nombre o correo..." value="${esc(S.searchQuery || '')}" style="flex:1;min-width:200px;padding:8px 12px;font-size:14px;border:1px solid var(--bd);border-radius:8px">
+    </div>
+
+    ${isGlobal ? `
+      <!-- Píldoras de filtro por sección para Administrador -->
+      <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:12px;-webkit-overflow-scrolling:touch">
+        <button class="btn ${(!S.secFilter || S.secFilter === 'all') ? '' : 'sec'}" data-sec-filter="all" style="padding:4px 10px;font-size:12px;border-radius:14px">Todas (${countAll})</button>
+        <button class="btn ${S.secFilter === 'Manada' ? '' : 'sec'}" data-sec-filter="Manada" style="padding:4px 10px;font-size:12px;border-radius:14px">🐺 Manada (${countManada})</button>
+        <button class="btn ${S.secFilter === 'Tropa' ? '' : 'sec'}" data-sec-filter="Tropa" style="padding:4px 10px;font-size:12px;border-radius:14px">⚜️ Tropa (${countTropa})</button>
+        <button class="btn ${S.secFilter === 'Comunidad' ? '' : 'sec'}" data-sec-filter="Comunidad" style="padding:4px 10px;font-size:12px;border-radius:14px">🧭 Comunidad (${countComunidad})</button>
+        <button class="btn ${S.secFilter === 'Clan' ? '' : 'sec'}" data-sec-filter="Clan" style="padding:4px 10px;font-size:12px;border-radius:14px">🏕️ Clan (${countClan})</button>
+        <button class="btn ${S.secFilter === 'inactivo' ? '' : 'sec'}" data-sec-filter="inactivo" style="padding:4px 10px;font-size:12px;border-radius:14px;color:#64748b">⏸️ Inactivos (${countInac})</button>
+      </div>
+    ` : ''}
+
     <div class="panel" id="sl">${cached.length ? renderScoutList(cached) : 'Cargando…'}</div>`;
   
+  bindTabBarEvents();
+
+  const searchInput = $('#scoutSearch');
+  if (searchInput) {
+    searchInput.oninput = e => {
+      S.searchQuery = e.target.value;
+      if ($('#sl') && S.scouts) $('#sl').innerHTML = renderScoutList(S.scouts);
+    };
+  }
+
+  document.querySelectorAll('[data-sec-filter]').forEach(btn => {
+    btn.onclick = () => {
+      S.secFilter = btn.dataset.secFilter;
+      viewScouter();
+    };
+  });
+
   const btnAdd = $('#btnAddUser');
   if (btnAdd) btnAdd.onclick = () => userModal();
   const btnRef = $('#btnRefreshScouts');
@@ -212,7 +325,7 @@ async function loadScouts(force) {
     const list = await API.scouts();
     S.scouts = list;
     if ($('#sl')) {
-      $('#sl').innerHTML = list.length ? renderScoutList(list) : 'No tienes integrantes asignados.';
+      $('#sl').innerHTML = renderScoutList(list);
     }
   } catch (e) {
     if ($('#sl')) $('#sl').textContent = 'Error: ' + e.message;
@@ -405,14 +518,22 @@ function userModal(user = null) {
     }
   };
 }
-async function viewScoutRecords(email, nombre) {
+async function viewScoutRecords(email, nombre, seccion = null) {
+  const scout = (S.scouts || []).find(s => (s.email && s.email === email) || s.nombre === nombre);
+  const sec = seccion || (scout && scout.seccion) || '';
   app().className = 'wide';
   app().innerHTML = `<button class="back" id="bk">← Mis integrantes</button><h2>${esc(nombre)}</h2><div class="panel" id="rl">Cargando…</div>`;
   $('#bk').onclick = viewScouter;
   try {
-    const recs = (await API.scoutRecords(email)).sort((a, b) => b.updated - a.updated);
-    $('#rl').innerHTML = colsHtml(recs, 'Sin registros.', ((S.scouts || []).find(s => s.email === email) || {}).seccion);
-    $('#rl').onclick = e => { const b = e.target.closest('[data-open]'); if (b) { S.back = () => viewScoutRecords(email, nombre); openEditor(recs.find(r => r.id === b.dataset.open), true, email, nombre); } };
+    const recs = (await API.scoutRecords(email, sec)).sort((a, b) => b.updated - a.updated);
+    $('#rl').innerHTML = colsHtml(recs, 'Sin registros.', sec);
+    $('#rl').onclick = e => {
+      const b = e.target.closest('[data-open]');
+      if (b) {
+        S.back = () => viewScoutRecords(email, nombre, sec);
+        openEditor(recs.find(r => r.id === b.dataset.open), true, email, nombre, sec);
+      }
+    };
   } catch (e) { $('#rl').textContent = 'Error: ' + e.message; }
 }
 
@@ -437,11 +558,11 @@ async function copyDialog() {
 }
 
 // ---------------- EDITOR ----------------
-function openEditor(rec, ro, owner, ownerName) {
+function openEditor(rec, ro, owner, ownerName, seccion = null) {
   const isApproved = rec.status === 'approved';
   const isScout = me() && me().rol === 'scout';
   const effectiveRo = ro || (isScout && isApproved);
-  S.rec = rec; S.ro = effectiveRo; S.owner = owner; S.ownerName = ownerName; S.pdfUrl = null;
+  S.rec = rec; S.ro = effectiveRo; S.owner = owner; S.ownerName = ownerName; S.seccion = seccion; S.pdfUrl = null;
   if (!ro) S.back = viewHome;
   drawEditor();
 }
@@ -491,7 +612,7 @@ function drawEditor() {
       S.rec.status = 'approved';
       S.rec.updated = Date.now();
       if (S.owner && S.owner !== me().email) {
-        await API.updateScoutRecord(S.owner, S.rec);
+        await API.updateScoutRecord(S.owner, S.rec, S.seccion);
       } else {
         await API.saveRecord(S.rec);
         await API.sync();
@@ -511,7 +632,7 @@ function drawEditor() {
       S.rec.status = 'draft';
       S.rec.updated = Date.now();
       if (S.owner && S.owner !== me().email) {
-        await API.updateScoutRecord(S.owner, S.rec);
+        await API.updateScoutRecord(S.owner, S.rec, S.seccion);
       } else {
         await API.saveRecord(S.rec);
         await API.sync();
@@ -529,7 +650,7 @@ function drawEditor() {
     btn.disabled = true;
     try {
       if (S.owner && S.owner !== me().email) {
-        await API.deleteScoutRecord(S.owner, S.rec.id);
+        await API.deleteScoutRecord(S.owner, S.rec.id, S.seccion);
       } else {
         S.rec.deleted = true;
         await API.saveRecord(S.rec);

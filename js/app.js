@@ -34,6 +34,7 @@ function setHeader() {
 
 // ---------------- LOGIN ----------------
 function viewLogin() {
+  API.logout(); // Asegurar que no quede sesión previa visible en el encabezado
   setHeader(); app().className = '';
   app().innerHTML = `
     <form class="panel login" id="lf" autocomplete="on">
@@ -50,7 +51,11 @@ function viewLogin() {
     $('#go').disabled = true; $('#er').textContent = '';
     try {
       const r = await API.login($('#em').value, $('#pw').value);
-      if (r.needsPassword) viewSetPassword(); else boot();
+      if (r.needsPassword) {
+        viewSetPassword();
+      } else {
+        boot();
+      }
     }
     catch (err) { $('#er').textContent = err.message === 'Failed to fetch' ? 'Sin conexión. Intenta de nuevo.' : err.message; $('#go').disabled = false; }
   };
@@ -59,6 +64,7 @@ function viewLogin() {
 // ---------------- CREAR CONTRASEÑA (primer ingreso) ----------------
 function viewSetPassword() {
   const u = API.pendingUser(); if (!u) return viewLogin();
+  setHeader();
   app().innerHTML = `
     <form class="panel login" id="pf">
       <h2>Crea tu contraseña</h2>
@@ -810,6 +816,425 @@ async function doPdf() {
     const l = $('#pdflink'); l.href = url; l.textContent = 'Abrir PDF generado'; l.style.display = 'block';
   } catch (e) { alert('No se pudo generar el PDF:\n' + e.message); }
   finally { btn.disabled = false; btn.textContent = '📄 Imprimir / PDF'; }
+}
+
+// ---------------- MÓDULOS DE ADMINISTRADOR Y SCOUTER ----------------
+
+// Helper para clasificar actividades del calendario
+function getActClass(txt) {
+  if (!txt) return null;
+  const t = String(txt).toLowerCase().trim();
+  if (t === 'local') return { type: 'local', label: 'Local', bg: '#dcfce7', color: '#166534', border: '#86efac' };
+  if (t.includes('campamento') || t.includes('excursión') || t.includes('excursion') || t.includes('salida') || t.includes('paseo') || t.includes('balseada') || t.includes('tiamba') || t.includes('patzingo') || t.includes('eeas')) {
+    return { type: 'camp', label: 'Salida / Campamento', bg: '#ffedd5', color: '#9a3412', border: '#fdba74' };
+  }
+  if (t.includes('servicio') || t.includes('maraton') || t.includes('aztecavo') || t.includes('reforestación') || t.includes('reforestacion') || t.includes('carrera') || t.includes('km de peso') || t.includes('posada') || t.includes('fuego') || t.includes('desfile') || t.includes('traslado')) {
+    return { type: 'service', label: 'Servicio / Grupo', bg: '#f3e8ff', color: '#6b21a8', border: '#d8b4fe' };
+  }
+  if (t.includes('consejo') || t.includes('junta') || t.includes('capacitación') || t.includes('capacitacion') || t.includes('cim') || t.includes('asamblea') || t.includes('café') || t.includes('cafe') || t.includes('sesión') || t.includes('sesion')) {
+    return { type: 'adults', label: 'Consejo / Adultos', bg: '#dbeafe', color: '#1e40af', border: '#93c5fd' };
+  }
+  if (t.includes('suspensión') || t.includes('suspension') || t.includes('vacaciones')) {
+    return { type: 'suspend', label: 'Suspensión', bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+  }
+  if (t.includes('actividad económica') || t.includes('actividad economica') || t.includes('bolis')) {
+    return { type: 'economic', label: 'Actividad Económica', bg: '#fef9c3', color: '#854d0e', border: '#fde047' };
+  }
+  return { type: 'other', label: 'Actividad', bg: '#e0f2fe', color: '#0369a1', border: '#7dd3fc' };
+}
+
+// 1. CALENDARIO
+function viewCalendario() {
+  setHeader(); app().className = 'wide';
+  const data = (window.CONFIG && window.CONFIG.CALENDAR_DATA) || [];
+  const currentMonth = S.calMonth || 'Todos';
+  const currentSec = S.calSec || 'Todas';
+  const query = (S.calQuery || '').toLowerCase().trim();
+
+  const meses = ['Todos', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+  const secciones = [
+    { id: 'Todas', label: 'Todas' },
+    { id: 'Manada', label: '🐺 Manada' },
+    { id: 'Tropa', label: '⚜️ Tropa' },
+    { id: 'Comunidad', label: '🧭 Comunidad' },
+    { id: 'Clan', label: '🏕️ Clan' },
+    { id: 'Dirigentes', label: 'Dirigentes' }
+  ];
+
+  const filtered = data.filter(ev => {
+    if (currentMonth !== 'Todos' && ev.mes !== currentMonth) return false;
+    if (currentSec !== 'Todas') {
+      const k = currentSec.toLowerCase();
+      if (!ev[k] || !String(ev[k]).trim()) return false;
+    }
+    if (query) {
+      const rowTxt = `${ev.mes} ${ev.dia} ${ev.fecha} ${ev.manada || ''} ${ev.tropa || ''} ${ev.comunidad || ''} ${ev.clan || ''} ${ev.dirigentes || ''} ${ev.obs || ''}`.toLowerCase();
+      if (!rowTxt.includes(query)) return false;
+    }
+    return true;
+  });
+
+  app().innerHTML = `
+    ${scouterTabBar('calendario')}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div>
+        <h2 style="margin:0">Calendario Oficial de Actividades</h2>
+        <small style="color:var(--mut)">Plan general y salidas del Grupo 2 Paricutín</small>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button>
+      </div>
+    </div>
+
+    <!-- Buscador y Filtros -->
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <input type="text" id="calSearchInput" placeholder="🔍 Buscar actividad, campamento o lugar..." value="${esc(S.calQuery || '')}" style="flex:1;min-width:220px;padding:8px 12px;font-size:14px;border:1px solid var(--bd);border-radius:8px">
+    </div>
+
+    <!-- Filtro de Meses -->
+    <div style="display:flex;gap:5px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px;-webkit-overflow-scrolling:touch">
+      ${meses.map(m => `
+        <button class="btn ${currentMonth === m ? '' : 'sec'}" data-cal-month="${m}" style="padding:4px 10px;font-size:12px;border-radius:14px;white-space:nowrap">
+          ${m}
+        </button>
+      `).join('')}
+    </div>
+
+    <!-- Filtro de Sección -->
+    <div style="display:flex;gap:5px;overflow-x:auto;padding-bottom:8px;margin-bottom:14px;-webkit-overflow-scrolling:touch">
+      ${secciones.map(sec => `
+        <button class="btn ${currentSec === sec.id ? '' : 'sec'}" data-cal-sec="${sec.id}" style="padding:4px 10px;font-size:12px;border-radius:14px;white-space:nowrap">
+          ${sec.label}
+        </button>
+      `).join('')}
+    </div>
+
+    <!-- Lista de Eventos -->
+    <div style="display:flex;flex-direction:column;gap:10px" id="calEventsList">
+      ${filtered.length ? filtered.map(ev => {
+        // Checar si hay campamentos o salidas coincidentes
+        const secActs = [ev.manada, ev.tropa, ev.comunidad, ev.clan].filter(Boolean);
+        const campCount = secActs.filter(a => {
+          const l = a.toLowerCase();
+          return l.includes('campamento') || l.includes('excursión') || l.includes('salida') || l.includes('paseo') || l.includes('tiamba') || l.includes('patzingo');
+        }).length;
+        const isCampCoincidence = campCount >= 2;
+
+        return `
+          <div class="panel" style="margin:0;padding:12px 14px;border-left:5px solid ${isCampCoincidence ? '#f59e0b' : 'var(--p)'};background:${isCampCoincidence ? '#fffbeb' : '#fff'}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span style="background:var(--p);color:#fff;font-weight:700;font-size:13px;padding:3px 8px;border-radius:6px">
+                  ${esc(ev.mes)} ${esc(ev.fecha)}
+                </span>
+                <b style="font-size:14px;color:var(--tx)">${esc(ev.dia)}</b>
+                ${isCampCoincidence ? `<span style="background:#fef3c7;border:1px solid #fde68a;color:#92400e;font-size:11px;font-weight:700;padding:2px 6px;border-radius:6px">⛺ Salida Múltiple</span>` : ''}
+              </div>
+              ${ev.obs ? `<span style="font-size:12px;color:#b45309;font-weight:600">📌 ${esc(ev.obs)}</span>` : ''}
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
+              ${ev.manada ? `
+                <div style="background:#fff7ed;padding:6px 10px;border-radius:6px;border:1px solid #ffedd5">
+                  <div style="font-size:11px;font-weight:700;color:#c2410c">🐺 MANADA</div>
+                  <div style="font-size:13px;color:#431407">${esc(ev.manada)}</div>
+                </div>` : ''}
+
+              ${ev.tropa ? `
+                <div style="background:#f0fdf4;padding:6px 10px;border-radius:6px;border:1px solid #dcfce7">
+                  <div style="font-size:11px;font-weight:700;color:#15803d">⚜️ TROPA</div>
+                  <div style="font-size:13px;color:#14532d">${esc(ev.tropa)}</div>
+                </div>` : ''}
+
+              ${ev.comunidad ? `
+                <div style="background:#eff6ff;padding:6px 10px;border-radius:6px;border:1px solid #dbeafe">
+                  <div style="font-size:11px;font-weight:700;color:#1d4ed8">🧭 COMUNIDAD</div>
+                  <div style="font-size:13px;color:#1e3a8a">${esc(ev.comunidad)}</div>
+                </div>` : ''}
+
+              ${ev.clan ? `
+                <div style="background:#fef2f2;padding:6px 10px;border-radius:6px;border:1px solid #fee2e2">
+                  <div style="font-size:11px;font-weight:700;color:#b91c1c">🏕️ CLAN</div>
+                  <div style="font-size:13px;color:#7f1d1d">${esc(ev.clan)}</div>
+                </div>` : ''}
+
+              ${ev.dirigentes ? `
+                <div style="background:#f5f3ff;padding:6px 10px;border-radius:6px;border:1px solid #ede9fe;grid-column:1/-1">
+                  <div style="font-size:11px;font-weight:700;color:#6d28d9">👔 CONSEJO / DIRIGENTES</div>
+                  <div style="font-size:13px;color:#4c1d95">${esc(ev.dirigentes)}</div>
+                </div>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('') : '<div class="panel" style="text-align:center;color:var(--mut);padding:24px">No hay actividades que coincidan con los filtros seleccionados.</div>'}
+    </div>
+  `;
+
+  bindTabBarEvents();
+
+  const search = $('#calSearchInput');
+  if (search) {
+    search.oninput = e => {
+      S.calQuery = e.target.value;
+      viewCalendario();
+    };
+  }
+
+  document.querySelectorAll('[data-cal-month]').forEach(btn => {
+    btn.onclick = () => {
+      S.calMonth = btn.dataset.calMonth;
+      viewCalendario();
+    };
+  });
+
+  document.querySelectorAll('[data-cal-sec]').forEach(btn => {
+    btn.onclick = () => {
+      S.calSec = btn.dataset.calSec;
+      viewCalendario();
+    };
+  });
+
+  const btnExp = $('#btnExportCal');
+  if (btnExp) {
+    btnExp.onclick = () => window.print();
+  }
+}
+
+// 2. PROGRAMA SEMANAL
+function viewProgramaSemanal() {
+  setHeader(); app().className = 'wide';
+  const u = me();
+  const isGlobal = u && (u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com');
+  const mySec = (u && u.asignados && u.asignados[0] !== '*' && u.asignados[0]) || (u && u.seccion) || 'Manada';
+  const currentSec = S.progSec || mySec;
+
+  const defaultBlocks = [
+    { hora: '16:00 - 16:15', act: 'Ceremonia de Inauguración / Honores a la Bandera / Oración Scout', resp: 'Scouter de turno', obj: 'Mística, disciplina y encuadre sabatino' },
+    { hora: '16:15 - 16:45', act: 'Juego Rompehielos / Dinámica de Integración y Energía', resp: 'Animación', obj: 'Activación física y trabajo en equipo' },
+    { hora: '16:45 - 17:30', act: 'Actividad Técnica Scout / Especialidades / Sendero de Progresión', resp: 'Scouters y Guías', obj: 'Desarrollo de competencias y adelanto personal' },
+    { hora: '17:30 - 18:00', act: 'Consejo de Roca / Consejo de Patrulla / Nivel / Asamblea', resp: 'Seiseneros / Guías', obj: 'Evaluación de patrulla y toma de acuerdos' },
+    { hora: '18:00 - 18:45', act: 'Gran Juego de Aplicación o Dinámica Grupal de Sección', resp: 'Jefatura de Sección', obj: 'Aplicación práctica de lo aprendido y diversión' },
+    { hora: '18:45 - 19:00', act: 'Ceremonia de Clausura, Entrega de Insignias y Avisos', resp: 'Jefe de Sección', obj: 'Cierre formativo, mística y retroalimentación' }
+  ];
+
+  app().innerHTML = `
+    ${scouterTabBar('programa')}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div>
+        <h2 style="margin:0">Programa Semanal Sabatino</h2>
+        <small style="color:var(--mut)">Cronograma y planeación de reunión semanal para ${esc(currentSec)}</small>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn sec" id="btnPrintProg" style="padding:7px 12px;font-size:13px">🖨️ Imprimir</button>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom:14px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Sección</label>
+          <select id="progSecSelect" style="width:100%;padding:7px;border:1px solid var(--bd);border-radius:6px">
+            <option value="Manada"${currentSec === 'Manada' ? ' selected' : ''}>🐺 Manada</option>
+            <option value="Tropa"${currentSec === 'Tropa' ? ' selected' : ''}>⚜️ Tropa</option>
+            <option value="Comunidad"${currentSec === 'Comunidad' ? ' selected' : ''}>🧭 Comunidad</option>
+            <option value="Clan"${currentSec === 'Clan' ? ' selected' : ''}>🏕️ Clan</option>
+          </select>
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Fecha de la Reunión</label>
+          <input type="date" id="progFecha" value="${new Date().toISOString().split('T')[0]}" style="width:100%;padding:6px;border:1px solid var(--bd);border-radius:6px">
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Lugar</label>
+          <input type="text" id="progLugar" value="Parque Nacional / Local Scout" style="width:100%;padding:6px;border:1px solid var(--bd);border-radius:6px">
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0;font-size:15px">Bloques de la Reunión</h3>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        ${defaultBlocks.map((b, i) => `
+          <div style="display:flex;gap:10px;padding:10px;background:var(--bg);border-radius:8px;border:1px solid var(--bd);align-items:flex-start;flex-wrap:wrap">
+            <div style="min-width:100px;font-weight:700;color:var(--p);font-size:13px">${b.hora}</div>
+            <div style="flex:1;min-width:200px">
+              <div style="font-weight:600;font-size:14px;margin-bottom:2px">${esc(b.act)}</div>
+              <div style="font-size:12px;color:var(--mut)"><b>Objetivo:</b> ${esc(b.obj)}</div>
+            </div>
+            <div style="min-width:120px;font-size:12px;background:#fff;padding:4px 8px;border-radius:6px;border:1px solid var(--bd)">
+              <b>Resp:</b> ${esc(b.resp)}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+
+  bindTabBarEvents();
+
+  const secSelect = $('#progSecSelect');
+  if (secSelect) {
+    secSelect.onchange = e => {
+      S.progSec = e.target.value;
+      viewProgramaSemanal();
+    };
+  }
+
+  const btnP = $('#btnPrintProg');
+  if (btnP) btnP.onclick = () => window.print();
+}
+
+// 3. CICLOS DE PROGRAMA CONSOLIDADOS (ADMINISTRADOR)
+function viewCiclosConsolidados() {
+  setHeader(); app().className = 'wide';
+  const u = me();
+  
+  const sections = [
+    { name: 'Manada', label: '🐺 Manada de Gualas', color: '#ea580c', enf: 'Cuidado del Entorno y Manada Limpia', dur: 'Mayo - Agosto 2026', totalAct: 14, outAct: 3 },
+    { name: 'Tropa', label: '⚜️ Tropa de San Patricio', color: '#16a34a', enf: 'Técnica de Campismo y Autonomía de Patrullas', dur: 'Mayo - Agosto 2026', totalAct: 16, outAct: 4 },
+    { name: 'Comunidad', label: '🧭 Comunidad de Caminantes', color: '#2563eb', enf: 'Proyectos de Servicio Comunitario y Senderos de Vida', dur: 'Mayo - Agosto 2026', totalAct: 15, outAct: 5 },
+    { name: 'Clan', label: '🏕️ Clan de Rovers', color: '#dc2626', enf: 'Liderazgo, Servicio Grupal y Horquilla Rover', dur: 'Mayo - Agosto 2026', totalAct: 12, outAct: 4 }
+  ];
+
+  app().innerHTML = `
+    ${scouterTabBar('ciclos')}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div>
+        <h2 style="margin:0">Ciclos de Programa Consolidados</h2>
+        <small style="color:var(--mut)">Seguimiento de planeación cuatrimestral por sección</small>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px">
+      ${sections.map(s => `
+        <div class="panel" style="margin:0;border-top:4px solid ${s.color};display:flex;flex-direction:column;justify-content:space-between">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <h3 style="margin:0;font-size:16px;color:${s.color}">${s.label}</h3>
+              <span class="badge" style="background:#dcfce7;color:#166534">Activo</span>
+            </div>
+            <p style="font-size:13px;margin:0 0 8px;color:var(--mut)"><b>Periodo:</b> ${s.dur}</p>
+            <div style="background:var(--bg);padding:8px 10px;border-radius:6px;font-size:13px;margin-bottom:10px">
+              <b>Énfasis educativo:</b><br>${s.enf}
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px;font-size:12px">
+              <div style="background:#fff;border:1px solid var(--bd);padding:6px;border-radius:6px;text-align:center">
+                <div style="font-size:18px;font-weight:700;color:var(--p)">${s.totalAct}</div>
+                <div style="color:var(--mut)">Actividades totales</div>
+              </div>
+              <div style="background:#fff;border:1px solid var(--bd);padding:6px;border-radius:6px;text-align:center">
+                <div style="font-size:18px;font-weight:700;color:#9a3412">${s.outAct}</div>
+                <div style="color:var(--mut)">Salidas / Campamentos</div>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn sec" style="flex:1;padding:6px 8px;font-size:12px" onclick="viewCalendario()">📅 Ver en Calendario</button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+
+  bindTabBarEvents();
+}
+
+// 4. INFORMES MENSUALES
+function viewInformesMensuales() {
+  setHeader(); app().className = 'wide';
+  const u = me();
+  const isGlobal = u && (u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com');
+  const currentSec = S.infSec || (isGlobal ? 'Todas' : (u.asignados[0] || 'Manada'));
+  const currentMonth = S.infMonth || 'Mayo';
+
+  const scoutsList = S.scouts || [];
+  const activeScouts = scoutsList.filter(s => s.rol !== 'inactivo');
+
+  app().innerHTML = `
+    ${scouterTabBar('informes')}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div>
+        <h2 style="margin:0">Informes Mensuales de Actividades</h2>
+        <small style="color:var(--mut)">Resumen mensual de reuniones, asistencias y avance de progresión</small>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn sec" id="btnPrintInf" style="padding:7px 12px;font-size:13px">🖨️ Imprimir informe</button>
+      </div>
+    </div>
+
+    <!-- Selectores de Mes y Sección -->
+    <div class="panel" style="margin-bottom:14px">
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <div style="flex:1;min-width:140px">
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Mes del Informe</label>
+          <select id="infMonthSelect" style="width:100%;padding:7px;border:1px solid var(--bd);border-radius:6px">
+            ${['Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'].map(m => `
+              <option value="${m}"${currentMonth === m ? ' selected' : ''}>${m} 2026</option>
+            `).join('')}
+          </select>
+        </div>
+        ${isGlobal ? `
+          <div style="flex:1;min-width:140px">
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Sección</label>
+            <select id="infSecSelect" style="width:100%;padding:7px;border:1px solid var(--bd);border-radius:6px">
+              <option value="Todas"${currentSec === 'Todas' ? ' selected' : ''}>Consolidado Grupal</option>
+              <option value="Manada"${currentSec === 'Manada' ? ' selected' : ''}>🐺 Manada</option>
+              <option value="Tropa"${currentSec === 'Tropa' ? ' selected' : ''}>⚜️ Tropa</option>
+              <option value="Comunidad"${currentSec === 'Comunidad' ? ' selected' : ''}>🧭 Comunidad</option>
+              <option value="Clan"${currentSec === 'Clan' ? ' selected' : ''}>🏕️ Clan</option>
+            </select>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+
+    <!-- Indicadores Clave -->
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:14px">
+      <div class="panel" style="margin:0;text-align:center;padding:12px">
+        <div style="font-size:24px;font-weight:800;color:var(--p)">4</div>
+        <div style="font-size:12px;color:var(--mut);font-weight:600">Reuniones Sabatinas</div>
+      </div>
+      <div class="panel" style="margin:0;text-align:center;padding:12px">
+        <div style="font-size:24px;font-weight:800;color:#15803d">1</div>
+        <div style="font-size:12px;color:var(--mut);font-weight:600">Salidas / Campamentos</div>
+      </div>
+      <div class="panel" style="margin:0;text-align:center;padding:12px">
+        <div style="font-size:24px;font-weight:800;color:#b45309">${activeScouts.length || '35+'}</div>
+        <div style="font-size:12px;color:var(--mut);font-weight:600">Membresía Activa</div>
+      </div>
+      <div class="panel" style="margin:0;text-align:center;padding:12px">
+        <div style="font-size:24px;font-weight:800;color:#0369a1">92%</div>
+        <div style="font-size:12px;color:var(--mut);font-weight:600">Asistencia Promedio</div>
+      </div>
+    </div>
+
+    <!-- Observaciones del Consejo de Sección / Jefatura -->
+    <div class="panel">
+      <h3 style="margin-top:0;font-size:15px">Acuerdos y Observaciones del Consejo</h3>
+      <textarea style="width:100%;height:100px;padding:8px;border:1px solid var(--bd);border-radius:6px;font-family:inherit;font-size:13px" placeholder="Registra aquí los acuerdos de consejo, felicitaciones, entrega de adelantos o incidencias del mes..."></textarea>
+    </div>
+  `;
+
+  bindTabBarEvents();
+
+  const mSel = $('#infMonthSelect');
+  if (mSel) {
+    mSel.onchange = e => {
+      S.infMonth = e.target.value;
+      viewInformesMensuales();
+    };
+  }
+
+  const sSel = $('#infSecSelect');
+  if (sSel) {
+    sSel.onchange = e => {
+      S.infSec = e.target.value;
+      viewInformesMensuales();
+    };
+  }
+
+  const btnP = $('#btnPrintInf');
+  if (btnP) btnP.onclick = () => window.print();
 }
 
 // ---------------- ARRANQUE ----------------

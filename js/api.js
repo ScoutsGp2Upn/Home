@@ -100,7 +100,8 @@ const API = (() => {
     }
 
     const j = successful.value;
-    const finalApiUrl = (j.user && j.user.seccion && getEndpointForSection(j.user.seccion)) || j.apiUrl;
+    const asigSec = (j.user && j.user.asignados && j.user.asignados[0] !== '*' && j.user.asignados[0]) || '';
+    const finalApiUrl = (j.user && j.user.seccion && getEndpointForSection(j.user.seccion)) || (asigSec && getEndpointForSection(asigSec)) || j.apiUrl;
     if (j.needsPassword) {
       pending = { email, user: j.user, setupToken: j.setupToken, apiUrl: finalApiUrl };
       return { needsPassword: true, user: j.user };

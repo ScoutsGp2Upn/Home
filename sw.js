@@ -1,5 +1,5 @@
 // Service worker: permite abrir la app sin conexión (los datos viven en IndexedDB)
-const CACHE = 'bitacora-v12';
+const CACHE = 'bitacora-v13';
 const pad = n => String(n).padStart(2, '0');
 const ART = [
   ...Array.from({ length: 16 }, (_, i) => `assets/manada/m${pad(i + 1)}.png`), 'assets/manada/hero.png',

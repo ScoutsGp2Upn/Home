@@ -1,0 +1,12 @@
+{
+  "name": "Descubriendo mi sección – Grupo 2 Paricutín",
+  "short_name": "Mi sección",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f2fb",
+  "theme_color": "#3b1d8a",
+  "icons": [
+    { "src": "assets/logo-grupo.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any" }
+  ]
+}

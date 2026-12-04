@@ -220,18 +220,22 @@ const API = (() => {
         }
       })
     );
+    const norm = s => (s.nombre || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     const map = {};
     results.forEach(r => {
       if (r.status === 'fulfilled' && Array.isArray(r.value)) {
         r.value.forEach(s => {
-          const key = s.email ? s.email.toLowerCase() : ('name_' + s.nombre.trim().toLowerCase());
+          const key = norm(s) || (s.email ? s.email.toLowerCase() : 'u_' + Math.random());
           if (!map[key]) {
             map[key] = s;
           } else {
-            // Combinar si otra hoja tiene datos más completos
+            // Combinar registros duplicados entre hojas
             if (!map[key].email && s.email) map[key].email = s.email;
             if (!map[key].seccion && s.seccion) map[key].seccion = s.seccion;
             if (!map[key].fecha_nac && s.fecha_nac) map[key].fecha_nac = s.fecha_nac;
+            if (s.hasCum) map[key].hasCum = true;
+            if (s.rol) map[key].rol = s.rol;
+            if (s.asignados && s.asignados.length) map[key].asignados = s.asignados;
           }
         });
       }
@@ -287,6 +291,37 @@ const API = (() => {
     return [];
   }
 
+  async function updateScoutRecord(email, record) {
+    if (isDemo()) {
+      record.updated = Date.now();
+      await DB.put('records', { ...record, key: email + '|' + record.id, owner: email, dirty: false });
+      return { ok: true };
+    }
+    const endpoints = getActiveEndpoints();
+    for (const ep of endpoints) {
+      try {
+        const j = await call('updateScoutRecord', { email, record }, ep.url);
+        if (j && j.ok) return j;
+      } catch (e) {}
+    }
+    throw new Error('No se pudo guardar la validación en el servidor');
+  }
+
+  async function deleteScoutRecord(email, id) {
+    if (isDemo()) {
+      await DB.delete('records', email + '|' + id);
+      return { ok: true };
+    }
+    const endpoints = getActiveEndpoints();
+    for (const ep of endpoints) {
+      try {
+        const j = await call('deleteScoutRecord', { email, id }, ep.url);
+        if (j && j.ok) return j;
+      } catch (e) {}
+    }
+    throw new Error('No se pudo eliminar el registro en el servidor');
+  }
+
   async function addUser(userData) {
     if (isDemo()) {
       const u = {
@@ -314,5 +349,30 @@ const API = (() => {
     return success.value;
   }
 
-  return { isDemo, load, login, logout, setPassword, pendingUser, cancelSetup, sync, saveRecord, localRecords, putPhoto, getPhoto, uploadPdf, scouts, scoutRecords, resetPass, copyRecord, addUser, get session() { return session; } };
+  async function deleteUser(query) {
+    if (isDemo()) {
+      CONFIG.DEMO_USERS = (CONFIG.DEMO_USERS || []).filter(u => u.email !== query.email && u.nombre !== query.nombre);
+      return { ok: true };
+    }
+    const endpoints = getActiveEndpoints();
+    await Promise.allSettled(
+      endpoints.map(ep => call('deleteUser', query, ep.url))
+    );
+    return { ok: true };
+  }
+
+  async function setUserStatus(query, status) {
+    if (isDemo()) {
+      const u = (CONFIG.DEMO_USERS || []).find(x => x.email === query.email || x.nombre === query.nombre);
+      if (u) u.rol = status;
+      return { ok: true };
+    }
+    const endpoints = getActiveEndpoints();
+    await Promise.allSettled(
+      endpoints.map(ep => call('setUserStatus', { ...query, status }, ep.url))
+    );
+    return { ok: true };
+  }
+
+  return { isDemo, load, login, logout, setPassword, pendingUser, cancelSetup, sync, saveRecord, localRecords, putPhoto, getPhoto, uploadPdf, scouts, scoutRecords, updateScoutRecord, deleteScoutRecord, resetPass, copyRecord, addUser, deleteUser, setUserStatus, get session() { return session; } };
 })();

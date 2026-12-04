@@ -120,13 +120,19 @@ async function viewHome() {
     <div class="panel">
       <div style="display:flex;justify-content:space-between;align-items:center"><b>Mis registros</b>
         ${API.isDemo() ? '' : '<button class="btn sec" id="sync" style="min-height:36px;padding:6px 12px">Sincronizar</button>'}</div>
-      <div style="margin-top:8px">${colsHtml(recs, 'Aún sin registros.', u.seccion)}</div>
+      <div style="margin-top:8px" id="home-records">${colsHtml(recs, 'Aún sin registros.', u.seccion)}</div>
     </div>`;
   app().onclick = homeClick(recs);
   const sb = $('#sync'); if (sb) sb.onclick = async () => { toast('Sincronizando…'); try { await API.sync(); toast('Respaldado en Drive ✓'); viewHome(); } catch (e) { toast('No se pudo sincronizar: ' + e.message, 3500); } };
-  if (!API.isDemo()) API.sync().then(() => { if ($('.new-grid')) refreshList(); }).catch(() => {});
+  if (!API.isDemo()) API.sync().then(() => { if ($('#home-records')) refreshList(); }).catch(() => {});
 }
-async function refreshList() { /* la lista se actualiza al volver a entrar */ }
+async function refreshList() {
+  const u = me();
+  if (!u) return;
+  const recs = (await API.localRecords(u.email)).filter(r => !r.deleted).sort((a, b) => b.updated - a.updated);
+  const container = $('#home-records');
+  if (container) container.innerHTML = colsHtml(recs, 'Aún sin registros.', u.seccion);
+}
 
 function homeClick(recs) {
   return async e => {
@@ -152,66 +158,95 @@ function rolName(u) {
 }
 
 // ---------------- SCOUTER ----------------
+function renderScoutList(list) {
+  return list.map(s => {
+    const hasEm = !!s.email;
+    const isInactive = s.rol === 'inactivo';
+    const sub = isInactive
+      ? `<span style="background:#4b5563;color:#fff;font-size:11px;padding:2px 6px;border-radius:6px;font-weight:600">Inactivo</span> · ${esc(s.seccion || 'Sin sección')}`
+      : (hasEm
+        ? `${rolName(s)}${s.seccion ? ' · ' + esc(s.seccion) : ''} · ${esc(s.email)}`
+        : `<span style="color:#b45309;font-weight:600">⚠️ Sin correo asignado</span> · ${s.seccion || 'Sin sección calculada'}`);
+    return `
+      <div class="sc-row" style="align-items:center;gap:6px;flex-wrap:wrap;${isInactive ? 'opacity:0.75' : ''}">
+        <button class="rec" data-sc="${esc(s.email)}" data-nm="${esc(s.nombre)}" data-rol="${esc(s.rol || 'scout')}" style="--c:${isInactive ? '#64748b' : '#3b1d8a'};flex:1;min-width:220px">
+          <div class="t"><b>${esc(s.nombre)}</b><small>${sub}</small></div>
+        </button>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="btn sec" data-edit="${esc(s.email || s.nombre)}" style="padding:6px 10px;font-size:13px">✏️ Editar</button>
+          ${hasEm && !isInactive ? `<button class="btn sec" data-rp="${esc(s.email)}" data-nm="${esc(s.nombre)}" style="padding:6px 10px;font-size:13px">Restablecer</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+}
+
 async function viewScouter() {
   setHeader(); app().className = '';
+  const cached = S.scouts || [];
   app().innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <h2 style="margin:0">Integrantes asignados</h2>
-      <button class="btn" id="btnAddUser" style="padding:8px 14px;font-size:14px">➕ Registrar integrante</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn sec" id="btnRefreshScouts" style="padding:8px 12px;font-size:14px" title="Recargar lista">🔄</button>
+        <button class="btn" id="btnAddUser" style="padding:8px 14px;font-size:14px">➕ Registrar integrante</button>
+      </div>
     </div>
-    <div class="panel" id="sl">Cargando…</div>`;
+    <div class="panel" id="sl">${cached.length ? renderScoutList(cached) : 'Cargando…'}</div>`;
   
   const btnAdd = $('#btnAddUser');
-  if (btnAdd) btnAdd.onclick = userModal;
+  if (btnAdd) btnAdd.onclick = () => userModal();
+  const btnRef = $('#btnRefreshScouts');
+  if (btnRef) btnRef.onclick = () => loadScouts(true);
 
+  bindScoutListEvents();
+  if (!cached.length) {
+    loadScouts(false);
+  }
+}
+
+async function loadScouts(force) {
+  const panel = $('#sl');
+  if (!panel) return;
+  if (force) panel.innerHTML = 'Cargando lista actualizada…';
   try {
     const list = await API.scouts();
     S.scouts = list;
-    $('#sl').innerHTML = list.length
-      ? list.map(s => {
-          const hasEm = !!s.email;
-          const sub = hasEm
-            ? `${rolName(s)}${s.seccion ? ' · ' + esc(s.seccion) : ''} · ${esc(s.email)}`
-            : `<span style="color:#b45309;font-weight:600">⚠️ Sin correo asignado</span> · ${s.seccion || 'Sin sección calculada'}`;
-          return `
-            <div class="sc-row" style="align-items:center;gap:6px;flex-wrap:wrap">
-              <button class="rec" data-sc="${esc(s.email)}" data-nm="${esc(s.nombre)}" data-rol="${esc(s.rol || 'scout')}" style="--c:#3b1d8a;flex:1;min-width:220px">
-                <div class="t"><b>${esc(s.nombre)}</b><small>${sub}</small></div>
-              </button>
-              <div style="display:flex;gap:6px;align-items:center">
-                <button class="btn sec" data-edit="${esc(s.email || s.nombre)}" style="padding:6px 10px;font-size:13px">✏️ Editar</button>
-                ${hasEm ? `<button class="btn sec" data-rp="${esc(s.email)}" data-nm="${esc(s.nombre)}" style="padding:6px 10px;font-size:13px">Restablecer</button>` : ''}
-              </div>
-            </div>`;
-        }).join('')
-      : 'No tienes integrantes asignados.';
+    if ($('#sl')) {
+      $('#sl').innerHTML = list.length ? renderScoutList(list) : 'No tienes integrantes asignados.';
+    }
+  } catch (e) {
+    if ($('#sl')) $('#sl').textContent = 'Error: ' + e.message;
+  }
+}
 
-    $('#sl').onclick = async e => {
-      const ed = e.target.closest('[data-edit]'), r = e.target.closest('[data-rp]'), b = e.target.closest('[data-sc]');
-      if (ed) {
-        const u = S.scouts.find(x => (x.email && x.email === ed.dataset.edit) || x.nombre === ed.dataset.edit);
+function bindScoutListEvents() {
+  const panel = $('#sl');
+  if (!panel) return;
+  panel.onclick = async e => {
+    const ed = e.target.closest('[data-edit]'), r = e.target.closest('[data-rp]'), b = e.target.closest('[data-sc]');
+    if (ed) {
+      const u = (S.scouts || []).find(x => (x.email && x.email === ed.dataset.edit) || x.nombre === ed.dataset.edit);
+      if (u) userModal(u);
+      return;
+    }
+    if (r) {
+      if (!confirm(`¿Restablecer la contraseña de ${r.dataset.nm}? Volverá a entrar con su CUM y creará una nueva.`)) return;
+      try { await API.resetPass(r.dataset.rp); toast('Contraseña restablecida'); } catch (err) { toast('No se pudo: ' + err.message, 3500); }
+      return;
+    }
+    if (b) {
+      if (!b.dataset.sc) {
+        const u = (S.scouts || []).find(x => x.nombre === b.dataset.nm);
         if (u) userModal(u);
         return;
       }
-      if (r) {
-        if (!confirm(`¿Restablecer la contraseña de ${r.dataset.nm}? Volverá a entrar con su CUM y creará una nueva.`)) return;
-        try { await API.resetPass(r.dataset.rp); toast('Contraseña restablecida'); } catch (err) { toast('No se pudo: ' + err.message, 3500); }
+      if (b.dataset.rol === 'scouter') {
+        toast('Los scouters no tienen bitácora de formatos.');
         return;
       }
-      if (b) {
-        if (!b.dataset.sc) {
-          const u = S.scouts.find(x => x.nombre === b.dataset.nm);
-          if (u) userModal(u);
-          return;
-        }
-        if (b.dataset.rol === 'scouter') {
-          toast('Los scouters no tienen bitácora de formatos.');
-          return;
-        }
-        viewScoutRecords(b.dataset.sc, b.dataset.nm);
-      }
-    };
-  } catch (e) { $('#sl').textContent = 'Error: ' + e.message; }
+      viewScoutRecords(b.dataset.sc, b.dataset.nm);
+    }
+  };
 }
 
 function userModal(user = null) {
@@ -273,9 +308,54 @@ function userModal(user = null) {
         <button class="btn sec" id="btnUserCancel">Cancelar</button>
         <button class="btn" id="btnUserSave">${isEditing ? 'Guardar cambios' : 'Guardar integrante'}</button>
       </div>
+      ${isEditing && isGlobal ? `
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--bd);display:flex;flex-direction:column;gap:8px">
+          <button class="btn sec" id="btnToggleStatus" style="font-size:13px;color:${user.rol === 'inactivo' ? '#15803d;border-color:#15803d' : '#d97706;border-color:#d97706'}">
+            ${user.rol === 'inactivo' ? '▶️ Reactivar integrante' : '⏸️ Desactivar integrante'}
+          </button>
+          <button class="btn sec" id="btnDeleteUser" style="font-size:13px;color:#b91c1c;border-color:#b91c1c">
+            🗑️ Eliminar usuario definitivamente
+          </button>
+        </div>
+      ` : ''}
     </div>
   `;
   document.body.appendChild(m);
+
+  if (isEditing && isGlobal) {
+    const btnToggle = $('#btnToggleStatus', m);
+    if (btnToggle) {
+      btnToggle.onclick = async () => {
+        const next = user.rol === 'inactivo' ? 'scout' : 'inactivo';
+        btnToggle.disabled = true;
+        try {
+          await API.setUserStatus({ email: user.email, nombre: user.nombre }, next);
+          m.remove();
+          toast(next === 'inactivo' ? 'Integrante desactivado' : 'Integrante reactivado ✓');
+          loadScouts(true);
+        } catch (err) {
+          toast('Error: ' + err.message, 4000);
+          btnToggle.disabled = false;
+        }
+      };
+    }
+    const btnDel = $('#btnDeleteUser', m);
+    if (btnDel) {
+      btnDel.onclick = async () => {
+        if (!confirm(`¿Eliminar definitivamente a "${user.nombre}" del sistema? Esta acción no se puede deshacer.`)) return;
+        btnDel.disabled = true;
+        try {
+          await API.deleteUser({ email: user.email, nombre: user.nombre });
+          m.remove();
+          toast('Usuario eliminado correctamente ✓');
+          loadScouts(true);
+        } catch (err) {
+          toast('Error: ' + err.message, 4000);
+          btnDel.disabled = false;
+        }
+      };
+    }
+  }
 
   if (isGlobal) {
     const rolSelect = $('#nu_rol', m);
@@ -405,17 +485,63 @@ function drawEditor() {
   };
   if ($('#val')) $('#val').onclick = async () => {
     if (!confirm('¿Validar este formato? Quedará protegido contra modificaciones del joven.')) return;
-    S.rec.status = 'approved';
-    await API.saveRecord(S.rec); scheduleSync(); drawEditor();
-    toast('Formato validado y protegido ✓');
+    const btn = $('#val');
+    btn.disabled = true; btn.textContent = 'Validando…';
+    try {
+      S.rec.status = 'approved';
+      S.rec.updated = Date.now();
+      if (S.owner && S.owner !== me().email) {
+        await API.updateScoutRecord(S.owner, S.rec);
+      } else {
+        await API.saveRecord(S.rec);
+        await API.sync();
+      }
+      toast('Formato validado y protegido ✓');
+      drawEditor();
+    } catch (err) {
+      toast('Error al validar: ' + err.message, 4000);
+      btn.disabled = false; btn.textContent = '✅ Validar formato';
+    }
   };
   if ($('#unval')) $('#unval').onclick = async () => {
     if (!confirm('¿Desbloquear este formato para permitir que el joven lo edite?')) return;
-    S.rec.status = 'draft';
-    await API.saveRecord(S.rec); scheduleSync(); drawEditor();
-    toast('Formato desbloqueado para edición');
+    const btn = $('#unval');
+    btn.disabled = true; btn.textContent = 'Desbloqueando…';
+    try {
+      S.rec.status = 'draft';
+      S.rec.updated = Date.now();
+      if (S.owner && S.owner !== me().email) {
+        await API.updateScoutRecord(S.owner, S.rec);
+      } else {
+        await API.saveRecord(S.rec);
+        await API.sync();
+      }
+      toast('Formato desbloqueado para edición');
+      drawEditor();
+    } catch (err) {
+      toast('Error al desbloquear: ' + err.message, 4000);
+      btn.disabled = false; btn.textContent = '🔓 Desbloquear';
+    }
   };
-  if ($('#scdel')) $('#scdel').onclick = deleteRec;
+  if ($('#scdel')) $('#scdel').onclick = async () => {
+    if (!confirm('¿Borrar este registro? Esta acción no se puede deshacer.')) return;
+    const btn = $('#scdel');
+    btn.disabled = true;
+    try {
+      if (S.owner && S.owner !== me().email) {
+        await API.deleteScoutRecord(S.owner, S.rec.id);
+      } else {
+        S.rec.deleted = true;
+        await API.saveRecord(S.rec);
+        await API.sync();
+      }
+      toast('Registro eliminado');
+      S.back();
+    } catch (err) {
+      toast('Error al borrar: ' + err.message, 4000);
+      btn.disabled = false;
+    }
+  };
   if (!ro) {
     $('#rt').oninput = e => { S.rec.title = e.target.value; scheduleSave(); };
     $('#del').onclick = deleteRec;

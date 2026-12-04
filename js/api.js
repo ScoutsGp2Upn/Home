@@ -207,18 +207,60 @@ const API = (() => {
   // ---- scouter ----
   async function scouts() {
     if (isDemo()) {
-      return CONFIG.DEMO_USERS.filter(u => u.rol === 'scout')
-        .map(u => ({ email: u.email, nombre: u.nombre, seccion: u.seccion }));
+      return (CONFIG.DEMO_USERS || []).map(u => ({ email: u.email, nombre: u.nombre, rol: u.rol, seccion: u.seccion }));
     }
-    return (await call('scouts')).scouts;
+    const endpoints = getActiveEndpoints();
+    const results = await Promise.allSettled(
+      endpoints.map(async ep => {
+        try {
+          const j = await call('scouts', {}, ep.url);
+          return (j.scouts || []).map(s => ({ ...s, apiUrl: ep.url, sectionKey: ep.sec }));
+        } catch (e) {
+          return [];
+        }
+      })
+    );
+    const map = {};
+    results.forEach(r => {
+      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+        r.value.forEach(s => {
+          const key = s.email ? s.email.toLowerCase() : ('name_' + s.nombre.trim().toLowerCase());
+          if (!map[key]) {
+            map[key] = s;
+          } else {
+            // Combinar si otra hoja tiene datos más completos
+            if (!map[key].email && s.email) map[key].email = s.email;
+            if (!map[key].seccion && s.seccion) map[key].seccion = s.seccion;
+            if (!map[key].fecha_nac && s.fecha_nac) map[key].fecha_nac = s.fecha_nac;
+          }
+        });
+      }
+    });
+    const list = Object.values(map);
+    list.sort((a, b) => (a.rol + (a.seccion || 'ZZZ') + a.nombre).localeCompare(b.rol + (b.seccion || 'ZZZ') + b.nombre));
+    return list;
   }
   async function resetPass(email) {
     if (isDemo()) { const m = demoPass(); delete m[email]; localStorage.setItem('bs_demo_pass', JSON.stringify(m)); return; }
-    await call('resetPass', { email });
+    const endpoints = getActiveEndpoints();
+    // Intentar restablecer en todos los endpoints configurados donde exista el usuario
+    await Promise.allSettled(
+      endpoints.map(ep => call('resetPass', { email }, ep.url).catch(() => {}))
+    );
   }
   // Copia un acta/ciclo de un scout a otros scouts. Devuelve cuántos se copiaron.
   async function copyRecord(ownerEmail, rec, targets, porNombre, deNombre) {
-    if (!isDemo()) return (await call('copyRecord', { email: ownerEmail, id: rec.id, targets })).copied;
+    if (!isDemo()) {
+      const endpoints = getActiveEndpoints();
+      let total = 0;
+      for (const ep of endpoints) {
+        try {
+          const res = await call('copyRecord', { email: ownerEmail, id: rec.id, targets }, ep.url);
+          if (res && res.copied) total += res.copied;
+        } catch (e) {}
+      }
+      return total;
+    }
     let n = 0;
     for (const t of targets) {
       const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -233,8 +275,44 @@ const API = (() => {
   }
   async function scoutRecords(email) {
     if (isDemo()) return (await localRecords(email)).filter(r => !r.deleted);
-    return (await call('scoutRecords', { email })).records.filter(r => !r.deleted);
+    const endpoints = getActiveEndpoints();
+    for (const ep of endpoints) {
+      try {
+        const j = await call('scoutRecords', { email }, ep.url);
+        if (j && j.ok && Array.isArray(j.records) && j.records.length) {
+          return j.records.filter(r => !r.deleted);
+        }
+      } catch (e) {}
+    }
+    return [];
   }
 
-  return { isDemo, load, login, logout, setPassword, pendingUser, cancelSetup, sync, saveRecord, localRecords, putPhoto, getPhoto, uploadPdf, scouts, scoutRecords, resetPass, copyRecord, get session() { return session; } };
+  async function addUser(userData) {
+    if (isDemo()) {
+      const u = {
+        email: userData.email.trim().toLowerCase(),
+        nombre: userData.nombre.trim(),
+        fecha_nac: userData.fecha_nac || '',
+        cum: userData.cum ? userData.cum.trim().toUpperCase() : '',
+        rol: userData.rol || 'scout',
+        seccion: userData.seccion || '',
+        asignados: userData.asignados || ''
+      };
+      (CONFIG.DEMO_USERS = CONFIG.DEMO_USERS || []).push(u);
+      return { ok: true, user: u };
+    }
+    const endpoints = getActiveEndpoints();
+    // Replicar en todos los endpoints configurados para mantener sincronizadas las hojas
+    const results = await Promise.allSettled(
+      endpoints.map(ep => call('addUser', userData, ep.url))
+    );
+    const success = results.find(r => r.status === 'fulfilled' && r.value && r.value.ok);
+    if (!success) {
+      const err = results.find(r => r.status === 'rejected' && r.reason);
+      throw new Error((err && err.reason && err.reason.message) || 'Error al registrar el usuario');
+    }
+    return success.value;
+  }
+
+  return { isDemo, load, login, logout, setPassword, pendingUser, cancelSetup, sync, saveRecord, localRecords, putPhoto, getPhoto, uploadPdf, scouts, scoutRecords, resetPass, copyRecord, addUser, get session() { return session; } };
 })();

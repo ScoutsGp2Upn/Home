@@ -154,22 +154,176 @@ function rolName(u) {
 // ---------------- SCOUTER ----------------
 async function viewScouter() {
   setHeader(); app().className = '';
-  app().innerHTML = `<h2>Integrantes asignados</h2><div class="panel" id="sl">Cargando…</div>`;
+  app().innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <h2 style="margin:0">Integrantes asignados</h2>
+      <button class="btn" id="btnAddUser" style="padding:8px 14px;font-size:14px">➕ Registrar integrante</button>
+    </div>
+    <div class="panel" id="sl">Cargando…</div>`;
+  
+  const btnAdd = $('#btnAddUser');
+  if (btnAdd) btnAdd.onclick = userModal;
+
   try {
     const list = await API.scouts();
     S.scouts = list;
     $('#sl').innerHTML = list.length
-      ? list.map(s => `<div class="sc-row"><button class="rec" data-sc="${esc(s.email)}" data-nm="${esc(s.nombre)}" style="--c:#3b1d8a"><div class="t"><b>${esc(s.nombre)}</b><small>${rolName(s)} · ${esc(s.seccion)} · ${esc(s.email)}</small></div></button>
-          <button class="btn sec" data-rp="${esc(s.email)}" data-nm="${esc(s.nombre)}">Restablecer contraseña</button></div>`).join('')
+      ? list.map(s => {
+          const hasEm = !!s.email;
+          const sub = hasEm
+            ? `${rolName(s)}${s.seccion ? ' · ' + esc(s.seccion) : ''} · ${esc(s.email)}`
+            : `<span style="color:#b45309;font-weight:600">⚠️ Sin correo asignado</span> · ${s.seccion || 'Sin sección calculada'}`;
+          return `
+            <div class="sc-row" style="align-items:center;gap:6px;flex-wrap:wrap">
+              <button class="rec" data-sc="${esc(s.email)}" data-nm="${esc(s.nombre)}" data-rol="${esc(s.rol || 'scout')}" style="--c:#3b1d8a;flex:1;min-width:220px">
+                <div class="t"><b>${esc(s.nombre)}</b><small>${sub}</small></div>
+              </button>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button class="btn sec" data-edit="${esc(s.email || s.nombre)}" style="padding:6px 10px;font-size:13px">✏️ Editar</button>
+                ${hasEm ? `<button class="btn sec" data-rp="${esc(s.email)}" data-nm="${esc(s.nombre)}" style="padding:6px 10px;font-size:13px">Restablecer</button>` : ''}
+              </div>
+            </div>`;
+        }).join('')
       : 'No tienes integrantes asignados.';
+
     $('#sl').onclick = async e => {
-      const r = e.target.closest('[data-rp]'), b = e.target.closest('[data-sc]');
+      const ed = e.target.closest('[data-edit]'), r = e.target.closest('[data-rp]'), b = e.target.closest('[data-sc]');
+      if (ed) {
+        const u = S.scouts.find(x => (x.email && x.email === ed.dataset.edit) || x.nombre === ed.dataset.edit);
+        if (u) userModal(u);
+        return;
+      }
       if (r) {
         if (!confirm(`¿Restablecer la contraseña de ${r.dataset.nm}? Volverá a entrar con su CUM y creará una nueva.`)) return;
         try { await API.resetPass(r.dataset.rp); toast('Contraseña restablecida'); } catch (err) { toast('No se pudo: ' + err.message, 3500); }
-      } else if (b) viewScoutRecords(b.dataset.sc, b.dataset.nm);
+        return;
+      }
+      if (b) {
+        if (!b.dataset.sc) {
+          const u = S.scouts.find(x => x.nombre === b.dataset.nm);
+          if (u) userModal(u);
+          return;
+        }
+        if (b.dataset.rol === 'scouter') {
+          toast('Los scouters no tienen bitácora de formatos.');
+          return;
+        }
+        viewScoutRecords(b.dataset.sc, b.dataset.nm);
+      }
     };
   } catch (e) { $('#sl').textContent = 'Error: ' + e.message; }
+}
+
+function userModal(user = null) {
+  const isEditing = !!user;
+  const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
+  const mySec = (me() && me().asignados && me().asignados[0]) || '';
+  const currentRol = (user && user.rol) || 'scout';
+  const currentSec = (user && user.seccion) || (isGlobal ? '' : mySec);
+
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `
+    <div class="box">
+      <h3 style="margin-top:0">${isEditing ? 'Editar integrante' : 'Registrar integrante'}</h3>
+      <p style="margin:0 0 10px;font-size:13px;color:var(--mut)">${isEditing ? 'Actualiza su correo, sección o datos de perfil.' : 'El nuevo usuario entrará por primera vez con su correo y CUM.'}</p>
+      
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div>
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Nombre completo</label>
+          <input type="text" id="nu_nombre" placeholder="Ej. Juan Pérez García" value="${esc(user ? user.nombre : '')}">
+        </div>
+        <div>
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Correo electrónico</label>
+          <input type="email" id="nu_email" placeholder="ejemplo@gmail.com" value="${esc(user ? user.email : '')}">
+        </div>
+        <div>
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">CUM (Clave Única de Membresía)</label>
+          <input type="text" id="nu_cum" placeholder="${isEditing && user.hasCum ? 'Dejar en blanco para mantener CUM actual' : 'Ej. MIC2610052'}">
+        </div>
+        <div>
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Fecha de nacimiento</label>
+          <input type="date" id="nu_nac" value="${esc(user ? user.fecha_nac : '')}">
+        </div>
+        <div>
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Sección</label>
+          <select id="nu_sec">
+            <option value=""${!currentSec ? ' selected' : ''}>Automática por fecha de nacimiento</option>
+            <option value="Manada"${currentSec === 'Manada' ? ' selected' : ''}>Manada</option>
+            <option value="Tropa"${currentSec === 'Tropa' ? ' selected' : ''}>Tropa</option>
+            <option value="Comunidad"${currentSec === 'Comunidad' ? ' selected' : ''}>Comunidad</option>
+            <option value="Clan"${currentSec === 'Clan' ? ' selected' : ''}>Clan</option>
+          </select>
+        </div>
+        ${isGlobal ? `
+          <div>
+            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Rol</label>
+            <select id="nu_rol">
+              <option value="scout"${currentRol === 'scout' ? ' selected' : ''}>Scout / Joven</option>
+              <option value="scouter"${currentRol === 'scouter' ? ' selected' : ''}>Scouter / Adulto</option>
+            </select>
+          </div>
+          <div id="div_asig" style="display:${currentRol === 'scouter' ? 'block' : 'none'}">
+            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Secciones asignadas (para Scouter)</label>
+            <input type="text" id="nu_asignados" placeholder="Ej. Tropa o Manada,Tropa o *" value="${esc(user && user.asignados ? user.asignados.join(',') : '')}">
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="acts">
+        <button class="btn sec" id="btnUserCancel">Cancelar</button>
+        <button class="btn" id="btnUserSave">${isEditing ? 'Guardar cambios' : 'Guardar integrante'}</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(m);
+
+  if (isGlobal) {
+    const rolSelect = $('#nu_rol', m);
+    if (rolSelect) {
+      rolSelect.onchange = () => {
+        const isScouter = rolSelect.value === 'scouter';
+        $('#div_asig', m).style.display = isScouter ? 'block' : 'none';
+      };
+    }
+  }
+
+  $('#btnUserCancel', m).onclick = () => m.remove();
+  $('#btnUserSave', m).onclick = async () => {
+    const nombre = $('#nu_nombre', m).value.trim();
+    const email = $('#nu_email', m).value.trim().toLowerCase();
+    const cum = $('#nu_cum', m).value.trim().toUpperCase();
+    const fecha_nac = $('#nu_nac', m).value;
+    const rol = isGlobal ? ($('#nu_rol', m) ? $('#nu_rol', m).value : 'scout') : (user ? user.rol : 'scout');
+    const seccion = $('#nu_sec', m) ? $('#nu_sec', m).value : '';
+    const asignados = isGlobal && rol === 'scouter' && $('#nu_asignados', m) ? $('#nu_asignados', m).value.trim() : '';
+
+    if (!nombre) { toast('Escribe el nombre completo'); return; }
+    if (rol === 'scout' && !cum && (!user || !user.hasCum)) { toast('El CUM es obligatorio para los scouts'); return; }
+
+    const btnSave = $('#btnUserSave', m);
+    btnSave.disabled = true;
+    btnSave.textContent = 'Guardando…';
+
+    try {
+      await API.addUser({
+        email,
+        old_email: user ? user.email : '',
+        nombre,
+        cum,
+        fecha_nac,
+        rol,
+        seccion,
+        asignados
+      });
+      m.remove();
+      toast(isEditing ? 'Integrante actualizado correctamente ✓' : 'Integrante registrado correctamente ✓', 3000);
+      viewScouter();
+    } catch (err) {
+      toast('Error al guardar: ' + err.message, 4000);
+      btnSave.disabled = false;
+      btnSave.textContent = isEditing ? 'Guardar cambios' : 'Guardar integrante';
+    }
+  };
 }
 async function viewScoutRecords(email, nombre) {
   app().className = 'wide';

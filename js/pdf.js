@@ -387,12 +387,15 @@ const PDFGen = (() => {
     if (ci >= 0) markX(pg, [363, 397, 445][ci], 225.5);
     if (ci === 2) putLine(pg, font, d.cargoOtro, 476, 229, 50, 8, 6, over, 'Otro cargo');
     dateBlank(pg, font, d.inicio, 51, 261); dateBlank(pg, font, d.fin, 361, 261);
-    const ti = FORMS.progT.fields.find(f => f.k === 'territorio').opts.indexOf(d.territorio);
+    const ti = TERRITORIOS_T.map(x => x[1]).indexOf(TERR_VIEJO[d.territorio] || d.territorio);
     if (ti >= 0) markX(pg, [53, 316, 53, 316][ti], [333.5, 333.5, 370, 370][ti]);
-    putLine(pg, font, d.exploracion, 51, 426.5, 466, 9.5, 6.5, over, 'Nombre o descripcion de la exploracion');
-    putLine(pg, font, d.acc1, 100, 509, 405, 9.5, 6.5, over, 'Accion 1');
-    putLine(pg, font, d.acc2, 100, 526, 405, 9.5, 6.5, over, 'Accion 2');
-    putLine(pg, font, d.acc3, 100, 543.5, 405, 9.5, 6.5, over, 'Accion 3');
+    putLine(pg, font, d.avena, 51, 426.5, 466, 9.5, 6.5, over, 'Nivel de avance en Aventuras en la Naturaleza');
+    // con ciclo: las 3 líneas llevan las actividades que planeó (con su avance) y la lista completa va en la hoja de continuación
+    const av = avanceLista(d), lin = a => a.nombre + (a.e ? ' (' + a.e + ')' : '');
+    putLine(pg, font, av.length ? (av[0] && lin(av[0])) : d.acc1, 233, 509, 287, 9.5, 6.5, over, 'Accion 1');
+    putLine(pg, font, av.length ? (av[1] && lin(av[1])) : d.acc2, 219, 526, 301, 9.5, 6.5, over, 'Accion 2');
+    putLine(pg, font, av.length ? (av[2] && lin(av[2])) : d.acc3, 259, 543.5, 261, 9.5, 6.5, over, 'Accion 3');
+    if (av.length > 3 || av.some(a => a.n)) over.push({ label: 'Actividades de mi ciclo y su avance', text: av.map((a, i) => (i + 1) + '. ' + a.nombre + ' - ' + (a.e || 'sin registrar') + (a.n ? ': ' + a.n : '')).join('\n') });
     putBox(pg, font, d.resultados, 52, 570, 504, 62, 10, 7, over, 'Resultados y evidencias');
     if (d.ev1) markX(pg, 166, 644); if (d.ev2) markX(pg, 276, 644); if (d.ev3) markX(pg, 419.5, 644);
     addTextPages(doc, font, bold, 'PROGRESION TROPA - continuacion de respuestas', over);
@@ -538,6 +541,231 @@ const PDFGen = (() => {
     return doc;
   }
 
+  // --- Programa práctico (tabla horizontal, minuto a minuto, para usarla durante la actividad; no es un formato oficial) ---
+  // info = { titulo, grupo, seccion, color, fecha, hora, lugar, tipo, tema, responsable, eje, objetivo, materiales, cierre, duracion,
+  //          filas: [{ hora, dur (minutos), eje, obj, resp, act, desc, mat }] }
+  async function pdfPractico(info) {
+    const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const W = 792, H = 612, M = 30, SZ = 8, LH = 10;
+    const cols = [['HORA', 50], ['DURACIÓN', 50], ['EJE TEMÁTICO', 72], ['OBJETIVO', 104], ['RESPONSABLE', 74], ['ACTIVIDAD', 222], ['MATERIAL', 96], ['EVALUACIÓN', 64]];
+    const m = /^#?([0-9a-f]{6})$/i.exec(info.color || ''), col = m ? rgb(parseInt(m[1].slice(0, 2), 16) / 255, parseInt(m[1].slice(2, 4), 16) / 255, parseInt(m[1].slice(4, 6), 16) / 255) : rgb(.23, .11, .54);
+    const pages = []; let page, y;
+    const hm = min => { min = Number(min) || 0; return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0'); };
+    const tabHead = () => {
+      let x = M; page.drawRectangle({ x: M, y: y - 16, width: W - 2 * M, height: 16, color: col });
+      cols.forEach(([h, w]) => { page.drawText(h, { x: x + 3, y: y - 11, size: 7.5, font: bold, color: rgb(1, 1, 1) }); x += w; });
+      y -= 16;
+    };
+    const newPage = first => {
+      page = doc.addPage([W, H]); pages.push(page); y = H - M;
+      if (first) {
+        page.drawText(clean(info.titulo), { x: M, y: y - 14, size: 16, font: bold, color: col });
+        page.drawText(clean(`${info.grupo || ''} - ${info.seccion || ''}`), { x: W - M - 250, y: y - 12, size: 9, font, color: rgb(.35, .35, .35) });
+        y -= 26;
+        const line = t => { page.drawText(clean(t), { x: M, y: y - 9, size: 9, font }); y -= 13; };
+        const kv = (items) => { let x = M; items.forEach(([k, v]) => { if (!v) return; page.drawText(clean(k), { x, y: y - 9, size: 9, font: bold }); const kw = bold.widthOfTextAtSize(clean(k), 9) + 4; page.drawText(clean(v), { x: x + kw, y: y - 9, size: 9, font }); x += kw + font.widthOfTextAtSize(clean(v), 9) + 22; }); y -= 14; };
+        kv([['Fecha:', fmtDate(info.fecha)], ['Hora:', info.hora], ['Lugar:', info.lugar], ['Actividad:', info.tipo], ['Duración total:', info.duracion]]);
+        kv([['Scouter responsable:', info.responsable], ['Eje temático:', info.eje]]);
+        if (info.tema) kv([['Tema:', info.tema]]);
+        if (info.objetivo) wrap('Objetivo general: ' + info.objetivo, font, 9, W - 2 * M).slice(0, 3).forEach(l => line(l));
+        y -= 6;
+      } else {
+        page.drawText(clean(`${info.titulo} (continuación)`), { x: M, y: y - 11, size: 10, font: bold, color: col }); y -= 20;
+      }
+      tabHead();
+    };
+    newPage(true);
+    (info.filas || []).forEach(r => {
+      const wd = cols.map(c => c[1] - 8);
+      const L = [
+        [clean(r.hora || '')], [r.dur ? hm(r.dur) : ''], wrap(r.eje || '', font, SZ, wd[2]), wrap(r.obj || '', font, SZ, wd[3]), wrap(r.resp || '', font, SZ, wd[4]),
+        [...wrap(r.act || '', bold, SZ, wd[5]).map(t => ({ t, b: true })), ...(r.desc ? wrap(r.desc, font, SZ, wd[5]).map(t => ({ t })) : [])],
+        wrap(r.mat || '', font, SZ, wd[6]), ['']];
+      const maxL = Math.floor((H - 2 * M - 70) / LH);
+      const n = Math.min(maxL, Math.max(1, ...L.map(a => a.length)));
+      const h = n * LH + 8;
+      if (y - h < M + 40) newPage(false);
+      let x = M;
+      cols.forEach(([, w], i) => {
+        L[i].slice(0, n).forEach((ln, k) => {
+          const o = typeof ln === 'string' ? { t: ln } : ln;
+          if (o.t) page.drawText(o.t, { x: x + 4, y: y - 10 - k * LH, size: SZ, font: o.b ? bold : font });
+        });
+        page.drawLine({ start: { x, y }, end: { x, y: y - h }, thickness: .4, color: rgb(.75, .75, .75) }); x += w;
+      });
+      page.drawLine({ start: { x, y }, end: { x, y: y - h }, thickness: .4, color: rgb(.75, .75, .75) });
+      page.drawLine({ start: { x: M, y: y - h }, end: { x: W - M, y: y - h }, thickness: .4, color: rgb(.75, .75, .75) });
+      y -= h;
+    });
+    if (y < M + 70) newPage(false);
+    y -= 8;
+    page.drawText(clean(`Hora de cierre: ${info.cierre || '______'}`), { x: M, y: y - 9, size: 9, font: bold });
+    page.drawText('Evaluación total: ________', { x: W - M - 150, y: y - 9, size: 9, font: bold }); y -= 18;
+    if (info.materiales) {
+      page.drawText('Materiales:', { x: M, y: y - 9, size: 9, font: bold }); y -= 13;
+      wrap(info.materiales, font, 9, W - 2 * M).forEach(l => { if (y < M + 20) newPage(false); page.drawText(l, { x: M, y: y - 9, size: 9, font }); y -= 12; });
+    }
+    pages.forEach((pg, i) => pg.drawText(clean(`Página ${i + 1} de ${pages.length}  -  Descubriendo mi sección`), { x: W / 2 - 80, y: 14, size: 7.5, font, color: rgb(.5, .5, .5) }));
+    return doc;
+  }
+
+  // ---------- informe mensual ----------
+  // info = { titulo, grupo, seccion, color, mes, mesSig, estado, elabora, obs, aprobo[], snap, caja:{ing:[{c,m}], egr:[{c,m}]}, cuotas:{egr:[{c,m}]}, insignias:[{n, insN, c, fecha}] }
+  // snap = { actividades[], prom, porRealizar[], mem:{total, registrados, sinReg, ingresos[], bajas[], enlaces[], jovenes[]}, caja:{ant, ing, egr, saldo}, ins:{total, porCat} }
+  async function pdfInforme(info) {
+    const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const W = 612, H = 792, M = 36, CW = W - 2 * M, SZ = 9, LH = 11.5, sn = info.snap || {}, mem = sn.mem || {}, cj = sn.caja || {};
+    const m = /^#?([0-9a-f]{6})$/i.exec(info.color || ''), col = m ? rgb(parseInt(m[1].slice(0, 2), 16) / 255, parseInt(m[1].slice(2, 4), 16) / 255, parseInt(m[1].slice(4, 6), 16) / 255) : rgb(.23, .11, .54);
+    const gris = rgb(.75, .75, .75), money = n => '$' + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const pages = []; let page, y;
+    const newPage = first => {
+      page = doc.addPage([W, H]); pages.push(page); y = H - M;
+      if (first) {
+        page.drawText(clean(info.titulo), { x: M, y: y - 16, size: 18, font: bold, color: col });
+        page.drawText(clean(`${info.seccion} - ${info.mes}`), { x: W - M - bold.widthOfTextAtSize(clean(`${info.seccion} - ${info.mes}`), 12), y: y - 14, size: 12, font: bold, color: col });
+        y -= 24; page.drawText(clean(`${info.grupo || ''}${info.estado ? '  |  ' + info.estado : ''}`), { x: M, y: y - 8, size: 8.5, font, color: rgb(.35, .35, .35) }); y -= 18;
+      } else { page.drawText(clean(`${info.titulo} - ${info.seccion} - ${info.mes} (continuación)`), { x: M, y: y - 10, size: 9, font: bold, color: col }); y -= 20; }
+    };
+    const need = h => { if (y - h < M + 24) newPage(false); };
+    const h2 = t => { need(40); y -= 6; page.drawRectangle({ x: M, y: y - 15, width: CW, height: 15, color: col }); page.drawText(clean(t), { x: M + 5, y: y - 11, size: 9.5, font: bold, color: rgb(1, 1, 1) }); y -= 21; };
+    const para = (t, o = {}) => { wrap(t, o.b ? bold : font, o.size || SZ, CW - 4).forEach(l => { need(LH); page.drawText(l, { x: M + 2, y: y - 9, size: o.size || SZ, font: o.b ? bold : font }); y -= LH; }); };
+    const table = (cols, rows) => {
+      const tw = cols.reduce((a, c) => a + c[1], 0), sc = CW / tw, cs = cols.map(c => [c[0], c[1] * sc]);
+      const head = () => { need(30); let x = M; page.drawRectangle({ x: M, y: y - 14, width: CW, height: 14, color: rgb(.93, .94, .96) }); cs.forEach(([h, w]) => { page.drawText(clean(h), { x: x + 3, y: y - 10, size: 8, font: bold }); x += w; }); y -= 14; };
+      head();
+      rows.forEach(r => {
+        const L = r.map((t, i) => wrap(String(t == null ? '' : t), font, SZ - .5, cs[i][1] - 7)), n = Math.max(1, ...L.map(a => a.length)), h = n * 10 + 5;
+        if (y - h < M + 24) { newPage(false); head(); }
+        let x = M; cs.forEach(([, w], i) => { L[i].forEach((ln, k) => { if (ln) page.drawText(ln, { x: x + 3, y: y - 9 - k * 10, size: SZ - .5, font }); }); x += w; });
+        page.drawLine({ start: { x: M, y: y - h }, end: { x: W - M, y: y - h }, thickness: .4, color: gris }); y -= h;
+      });
+      y -= 4;
+    };
+    const fc = f => { const t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(f || ''); return t ? `${t[3]}/${t[2]}/${t[1]}` : clean(f); };
+    newPage(true);
+    h2('1. ACTIVIDADES REALIZADAS');
+    if ((sn.actividades || []).length) {
+      table([['Fecha', 52], ['Tipo', 58], ['Asistencia', 68], ['Evaluación', 78], ['Descripción', 274]], sn.actividades.map(a => [fc(a.fecha), a.tipo, a.tot ? `${a.pres} de ${a.tot} (${a.pct}%)` : '-', a.evTxt || '', a.desc + (a.lugar ? ' - ' + a.lugar : '')]));
+      para(`Asistencia promedio: ${sn.prom == null ? '-' : sn.prom + '%'}${sn.promPers != null ? ` (${sn.promPers} de ${sn.promTot} personas por actividad)` : ''}   |   Actividades: ${sn.actividades.length}`, { b: true });
+      if (sn.evLinea) para(sn.evLinea, { b: true });
+    } else para('No hubo actividades validadas en el mes.');
+    if (sn.cicloLinea) { y -= 2; para(sn.cicloLinea, { b: true }); }
+    h2(`2. ACTIVIDADES POR REALIZAR (${info.mesSig || ''})`);
+    if ((sn.porRealizar || []).length) table([['Fecha', 70], ['Tipo', 65], ['Descripción', 400]], sn.porRealizar.map(a => [fc(a.fecha) + (a.hora ? ' ' + a.hora : ''), a.tipo, (a.desc || 'Programa por definir') + (a.lugar ? ' - ' + a.lugar : '')]));
+    else para('Aún no hay programas del mes siguiente.');
+    h2('3. MEMBRESÍA');
+    para(`Jóvenes vigentes: ${mem.total || 0}   |   Registrados: ${mem.registrados || 0}   |   Sin registro vigente: ${mem.sinReg || 0}   |   Ingresos: ${(mem.ingresos || []).length}   |   Bajas: ${(mem.bajas || []).length}   |   Enlaces: ${(mem.enlaces || []).length}`, { b: true });
+    if ((mem.ingresos || []).length) para('Ingresos: ' + mem.ingresos.map(x => `${x.n} (${fc(x.fecha)})`).join(', '));
+    if ((mem.bajas || []).length) para('Bajas: ' + mem.bajas.join(', '));
+    if ((mem.enlaces || []).length) para('Enlaces: ' + mem.enlaces.map(x => `${x.n} (${x.edad} años)`).join(', '));
+    if ((mem.jovenes || []).length) { y -= 3; table([['Nombre', 250], ['Nacimiento', 80], ['Edad', 45], ['Vence membresía', 90]], mem.jovenes.map(j => [j.n + (j.enlace ? ' (enlace)' : ''), fc(j.nac), j.edad, fc(j.ven)])); }
+    h2('4. FINANZAS');
+    para('Dos cuentas separadas: no se mezclan entre sí.', { size: 8 });
+    const cu = sn.cuotas || { ant: 0, ing: 0, ingDet: [], egr: 0, saldo: 0 }, icu = info.cuotas || { egr: [] };
+    para('CUOTAS DE LOS JÓVENES', { b: true });
+    para(`Saldo anterior: ${money(cu.ant)}`, { b: true });
+    if ((cu.ingDet || []).length) table([['Ingresos (de las sesiones validadas)', 400], ['Monto', 115]], cu.ingDet.map(x => [x.c, money(x.m)]));
+    if ((icu.egr || []).length) table([['Egresos', 400], ['Monto', 115]], icu.egr.map(x => [x.c, money(x.m)]));
+    para(`Ingresos: ${money(cu.ing)}   |   Egresos: ${money(cu.egr)}   |   Saldo actual: ${money(cu.saldo)}`, { b: true });
+    y -= 4; para('FINANZAS DE LA SECCIÓN', { b: true });
+    para(`Saldo anterior: ${money(cj.ant)}`, { b: true });
+    if ((info.caja.ing || []).length) table([['Ingresos', 400], ['Monto', 115]], info.caja.ing.map(x => [x.c, money(x.m)]));
+    if ((info.caja.egr || []).length) table([['Egresos', 400], ['Monto', 115]], info.caja.egr.map(x => [x.c, money(x.m)]));
+    para(`Ingresos: ${money(cj.ing)}   |   Egresos: ${money(cj.egr)}   |   Saldo actual: ${money(cj.saldo)}`, { b: true });
+    h2('5. PROGRESIONES E INSIGNIAS ENTREGADAS');
+    if ((info.insignias || []).length) {
+      table([['Nombre', 190], ['Fecha', 65], ['Insignia', 260]], info.insignias.map(x => [x.n, fc(x.fecha), `${x.insN} (${x.c || ''})`]));
+      para('Total: ' + (sn.ins ? sn.ins.total : info.insignias.length) + (sn.ins && Object.keys(sn.ins.porCat || {}).length ? '   |   ' + Object.keys(sn.ins.porCat).map(c => `${c}: ${sn.ins.porCat[c]}`).join('   |   ') : ''), { b: true });
+    } else para('No se registraron insignias este mes.');
+    h2('6. OBSERVACIONES');
+    para(info.obs || 'Sin observaciones.');
+    need(90); y -= 34;
+    const firma = (x, t, n) => { page.drawLine({ start: { x, y }, end: { x: x + 200, y }, thickness: .6 }); page.drawText(clean(t), { x, y: y - 11, size: 8.5, font: bold }); if (n) page.drawText(clean(n), { x, y: y + 4, size: 8.5, font }); };
+    firma(M, 'Elaboró (Jefe de sección)', info.elabora); firma(W - M - 200, 'Vo.Bo. Jefe de Grupo', '');
+    if ((info.aprobo || []).length) { y -= 26; page.drawText(clean('Validado por los scouters de la sección: ' + info.aprobo.join(', ')), { x: M, y, size: 7.5, font, color: rgb(.4, .4, .4) }); }
+    pages.forEach((pg, i) => pg.drawText(clean(`Página ${i + 1} de ${pages.length}  -  Descubriendo mi sección`), { x: W / 2 - 80, y: 16, size: 7.5, font, color: rgb(.5, .5, .5) }));
+    return doc;
+  }
+
+  // ---------- informe anual (para padres de familia: sin nombres) ----------
+  // info = { titulo, grupo, alcance, color, A, mesesTxt[] }; A = ver infAnualCalc (informe.js)
+  async function pdfInformeAnual(info) {
+    const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const W = 612, H = 792, M = 36, CW = W - 2 * M, SZ = 9.5, LH = 12.5, A = info.A;
+    const mc = /^#?([0-9a-f]{6})$/i.exec(info.color || ''), col = mc ? rgb(parseInt(mc[1].slice(0, 2), 16) / 255, parseInt(mc[1].slice(2, 4), 16) / 255, parseInt(mc[1].slice(4, 6), 16) / 255) : rgb(.23, .11, .54);
+    const gris = rgb(.75, .75, .75), money = n => '$' + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const pages = []; let page, y;
+    const newPage = first => {
+      page = doc.addPage([W, H]); pages.push(page); y = H - M;
+      if (first) {
+        page.drawText(clean(info.titulo), { x: M, y: y - 18, size: 20, font: bold, color: col }); y -= 28;
+        page.drawText(clean(info.alcance), { x: M, y: y - 12, size: 13, font: bold }); y -= 18;
+        page.drawText(clean(info.grupo || ''), { x: M, y: y - 8, size: 9, font, color: rgb(.35, .35, .35) }); y -= 20;
+      } else { page.drawText(clean(`${info.titulo} - ${info.alcance} (continuación)`), { x: M, y: y - 10, size: 9, font: bold, color: col }); y -= 22; }
+    };
+    const need = h => { if (y - h < M + 24) newPage(false); };
+    const h2 = t => { need(44); y -= 6; page.drawRectangle({ x: M, y: y - 16, width: CW, height: 16, color: col }); page.drawText(clean(t), { x: M + 5, y: y - 12, size: 10, font: bold, color: rgb(1, 1, 1) }); y -= 24; };
+    const para = (t, o = {}) => { wrap(t, o.b ? bold : font, o.size || SZ, CW - 4).forEach(l => { need(LH); page.drawText(l, { x: M + 2, y: y - 10, size: o.size || SZ, font: o.b ? bold : font, color: o.c }); y -= LH; }); };
+    const table = (cols, rows) => {
+      const tw = cols.reduce((a, c) => a + c[1], 0), sc = CW / tw, cs = cols.map(c => [c[0], c[1] * sc]);
+      const head = () => { need(30); let x = M; page.drawRectangle({ x: M, y: y - 14, width: CW, height: 14, color: rgb(.93, .94, .96) }); cs.forEach(([h, w]) => { page.drawText(clean(h), { x: x + 3, y: y - 10, size: 8, font: bold }); x += w; }); y -= 14; };
+      head();
+      rows.forEach(r => {
+        const L = r.map((t, i) => wrap(String(t == null ? '' : t), font, SZ - .5, cs[i][1] - 7)), n = Math.max(1, ...L.map(a => a.length)), h = n * 10.5 + 5;
+        if (y - h < M + 24) { newPage(false); head(); }
+        let x = M; cs.forEach(([, w], i) => { L[i].forEach((ln, k) => { if (ln) page.drawText(ln, { x: x + 3, y: y - 9 - k * 10.5, size: SZ - .5, font }); }); x += w; });
+        page.drawLine({ start: { x: M, y: y - h }, end: { x: W - M, y: y - h }, thickness: .4, color: gris }); y -= h;
+      });
+      y -= 4;
+    };
+    newPage(true);
+    para(`Resumen del año ${A.anio} elaborado con los informes mensuales aprobados por los scouters (${A.informes.aprobados} de ${A.informes.esperados} esperados). No incluye nombres de jóvenes.`, { size: 9, c: rgb(.3, .3, .3) });
+    if (!A.informes.aprobados) { y -= 6; para('Todavía no hay informes mensuales aprobados en este año.', { b: true }); }
+    else {
+      h2('1. ASISTENCIA');
+      para(`Asistencia promedio del año: ${A.asis.pct == null ? '-' : A.asis.pct + '%'}${A.asis.pers != null ? ` (en promedio ${A.asis.pers} de ${A.asis.tot} personas por actividad)` : ''}.`, { b: true });
+      // gráfica de barras: asistencia promedio por mes
+      const gh = 130, gw = CW - 40, gx = M + 34, bw = gw / 12, top = A.meses.filter(m => m.n).sort((a, b) => b.pct - a.pct).slice(0, 3).map(m => m.m);
+      need(gh + 50); y -= 8;
+      const base = y - gh;
+      [0, 50, 100].forEach(v => { const yy = base + gh * v / 100; page.drawLine({ start: { x: gx, y: yy }, end: { x: gx + gw, y: yy }, thickness: .4, color: gris }); page.drawText(`${v}%`, { x: gx - 26, y: yy - 3, size: 7.5, font }); });
+      A.meses.forEach((m, i) => {
+        const x = gx + i * bw + bw * .15, w = bw * .7, ab = info.mesesTxt[i].slice(0, 3);
+        page.drawText(ab, { x: x + w / 2 - font.widthOfTextAtSize(ab, 8) / 2, y: base - 11, size: 8, font });
+        if (!m.n) { const t = m.hay ? '0' : '-'; page.drawText(t, { x: x + w / 2 - 2, y: base + 3, size: 8, font, color: rgb(.6, .6, .6) }); return; }
+        const h = Math.max(2, gh * m.pct / 100);
+        page.drawRectangle({ x, y: base, width: w, height: h, color: col, opacity: top.includes(m.m) ? 1 : .4 });
+        const t = `${m.pct}%`; page.drawText(t, { x: x + w / 2 - bold.widthOfTextAtSize(t, 8) / 2, y: base + h + 3, size: 8, font: bold });
+        if (m.pers != null) { const t2 = `${m.pers} pers.`; page.drawText(t2, { x: x + w / 2 - font.widthOfTextAtSize(t2, 6.5) / 2, y: base - 21, size: 6.5, font, color: rgb(.35, .35, .35) }); }
+      });
+      y = base - 30;
+      const mej = A.meses.filter(m => m.n).sort((a, b) => b.pct - a.pct).slice(0, 3);
+      if (mej.length) para('Meses con más asistencia: ' + mej.map(m => `${info.mesesTxt[m.m - 1]} (${m.pct}%)`).join(', ') + '.', { b: true });
+      h2('2. ACTIVIDADES');
+      para(`Actividades realizadas: ${A.acts.total}.   Locales (reuniones de sábado): ${A.acts.local}.   Fuera de la sede (salidas y campamentos): ${A.acts.fuera}.${A.acts.otras ? `   Servicio y otras: ${A.acts.otras}.` : ''}`, { b: true });
+      h2('3. CICLOS DE PROGRAMA');
+      if (A.ciclos.lista.length) {
+        para(`Ciclos aprobados: ${A.ciclos.total}.   Cumplidos: ${A.ciclos.cumplidos}.${A.ciclos.noCumplidos ? `   No cumplidos: ${A.ciclos.noCumplidos}.` : ''}${A.ciclos.pendientes ? `   En curso o sin cierre: ${A.ciclos.pendientes}.` : ''}`, { b: true });
+        table(A.esGrupo ? [['Sección', 90], ['Ciclo', 140], ['Resultado', 285]] : [['Ciclo', 170], ['Resultado', 345]], A.ciclos.lista.map(c => { const r = c.estado.charAt(0).toUpperCase() + c.estado.slice(1) + (c.pct != null ? ` (${c.pct}% de las actividades del ciclo)` : ''); return A.esGrupo ? [c.sec, c.per, r] : [c.per, r]; }));
+      } else para('No hay ciclos oficiales aprobados en este año.');
+      h2('4. INSIGNIAS ENTREGADAS');
+      para(`Total: ${A.ins.total}` + (Object.keys(A.ins.porCat).length ? '.   ' + Object.keys(A.ins.porCat).map(c => `${c}: ${A.ins.porCat[c]}`).join('   |   ') : '.'), { b: true });
+      h2('5. DINERO');
+      para(`Dinero recabado en el año: ${money(A.cuotas.ing + A.caja.ing)}.`, { b: true });
+      table([['Cuenta', 200], ['Recabado', 105], ['Gastado', 105], ['Saldo al cierre', 105]], [['Cuotas de los jóvenes', money(A.cuotas.ing), money(A.cuotas.egr), money(A.cuotas.saldo)], [A.esGrupo ? 'Finanzas de las secciones' : 'Finanzas de la sección', money(A.caja.ing), money(A.caja.egr), money(A.caja.saldo)]]);
+      para('Son dos cuentas separadas. El saldo al cierre es el del último informe aprobado del año.', { size: 8.5, c: rgb(.35, .35, .35) });
+      if (A.esGrupo) {
+        h2('6. POR SECCIÓN');
+        table([['Sección', 80], ['Informes', 55], ['Actividades', 62], ['Asistencia', 62], ['Ciclos cumplidos', 78], ['Insignias', 55], ['Saldo cuotas', 60], ['Saldo finanzas', 63]], A.secs.map(x => { const ca = x.acts.filter(a => a.tot), p = ca.length ? Math.round(ca.reduce((a, z) => a + z.pct, 0) / ca.length) : null;
+          return [x.sec, x.mm.length, x.acts.length, p == null ? '-' : p + '%', `${x.ciclos.filter(c => c.estado === 'cumplido').length} de ${x.ciclos.length}`, x.ins.total, money(x.cuotas.saldo), money(x.caja.saldo)]; }));
+      }
+    }
+    need(60); y -= 30;
+    page.drawLine({ start: { x: M, y }, end: { x: M + 200, y }, thickness: .6 }); page.drawText('Vo.Bo. Jefe de Grupo', { x: M, y: y - 11, size: 8.5, font: bold });
+    pages.forEach((pg, i) => pg.drawText(clean(`Página ${i + 1} de ${pages.length}  -  Descubriendo mi sección`), { x: W / 2 - 80, y: 16, size: 7.5, font, color: rgb(.5, .5, .5) }));
+    return doc;
+  }
+
   const MAP = { caminata: pdfCaminata, especialidad: pdfEspecialidad, acta: pdfActa, ciclo: pdfCiclo,
     proyecto: pdfProyecto, progM: pdfProgM, progT: pdfProgT, diag: pdfDiag, evento: pdfEvento, programa: pdfPrograma };
 
@@ -546,6 +774,9 @@ const PDFGen = (() => {
     const doc = await MAP[rec.type](rec, owner, getPhoto);
     return doc.save();
   }
+  async function buildPractico(info) { return (await pdfPractico(info)).save(); }
+  async function buildInforme(info) { return (await pdfInforme(info)).save(); }
+  async function buildInformeAnual(info) { return (await pdfInformeAnual(info)).save(); }
 
-  return { build };
+  return { build, buildPractico, buildInforme, buildInformeAnual };
 })();

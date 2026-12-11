@@ -15,10 +15,10 @@ const fdate = ts => new Date(ts).toLocaleDateString('es-MX', { day: '2-digit', m
 const SEC_ART = (() => {
   const seq = (d, p, n, ext = 'png') => Array.from({ length: n }, (_, i) => `assets/${d}/${p}${String(i + 1).padStart(2, '0')}.${ext}`);
   return {
-    Manada: { imgs: seq('manada', 'm', 16), hero: 'assets/manada/hero.png', color: '#b45309', nombre: 'Manada' },
-    Tropa: { imgs: seq('tropa', 't', 18), bg: 'assets/tropa/mapa.jpg', color: '#166534', nombre: 'Tropa' },
-    Comunidad: { imgs: ['c1-brujula', 'c2-sendero', 'c3-mochila', 'c4-fogata', 'c5-montana', 'c6-tienda'].map(n => `assets/comunidad/${n}.svg`), color: '#1d4ed8', nombre: 'Comunidad' },
-    Clan: { imgs: seq('clan', 'c', 4), color: '#b91c1c', nombre: 'Clan' }
+    Manada: { imgs: seq('manada', 'm', 16), hero: 'assets/manada/hero.png', color: '#f6c418', nombre: 'Manada Roca de la Paz' },
+    Tropa: { imgs: seq('tropa', 't', 18), bg: 'assets/tropa/mapa.jpg', color: '#17833c', nombre: 'Tropa Leones' },
+    Comunidad: { imgs: ['c1-brujula', 'c2-sendero', 'c3-mochila', 'c4-fogata', 'c5-montana', 'c6-tienda'].map(n => `assets/comunidad/${n}.svg`), color: '#1f5a95', nombre: 'Comunidad Tanapeni Jurendan' },
+    Clan: { imgs: seq('clan', 'c', 4), color: '#de211f', nombre: 'Clan Barón de Humbolt' }
   };
 })();
 const artImg = (sec, i, cls) => { const a = SEC_ART[sec]; return a ? `<img class="${cls}" src="${a.imgs[i % a.imgs.length]}" alt="">` : ''; };
@@ -44,7 +44,7 @@ function viewLogin() {
         <small style="color:var(--mut)">La primera vez escribe tu CUM; después te pediremos crear tu propia contraseña.</small></div>
       <div class="err" id="er"></div>
       <button class="btn block" id="go">Entrar</button>
-      ${API.isDemo() ? '<div class="demo">MODO DEMO: los datos solo se guardan en este dispositivo.<br>Prueba: scout@demo.mx / MIC0000001 · scouter@demo.mx / MIC0000002</div>' : ''}
+      ${API.isDemo() ? '<div class="demo">MODO DEMO: los datos solo se guardan en este dispositivo.</div>' : ''}
     </form>`;
   $('#lf').onsubmit = async e => {
     e.preventDefault();
@@ -93,6 +93,7 @@ function colsHtml(recs, emptyTxt, seccion) {
       ${list.length ? list.map(r => `<button class="rec" data-open="${r.id}" style="--c:${F.color}">
         <div class="t"><b>${esc(r.title || F.label)}</b><small>${fdate(r.updated)}</small>
           ${r.copiedFrom ? `<small>Compartida por ${esc(r.copiedFrom.por)}</small>` : ''}</div>
+        ${esHistorico(r, { seccion }) ? `<span class="badge" style="background:#64748b;color:#fff">Histórico · ${esc(r.sec)}</span>` : ''}
         ${r.status === 'approved' ? '<span class="badge" style="background:#15803d;color:#fff">Validado</span>' : (r.status === 'submitted' ? '<span class="badge" style="background:#b45309;color:#fff">En revisión</span>' : '')}
         ${r.copiedFrom ? '<span class="badge copy">Compartida</span>' : ''}
         ${r.dirty && !API.isDemo() ? '<span class="badge">sin respaldar</span>' : ''}</button>`).join('')
@@ -111,24 +112,55 @@ function secBanner(u) {
 }
 
 // ---------------- HOME (scout) ----------------
+// La progresión personal se llena después del ciclo: sin plan de ciclo no se puede crear.
+const PROG_TIPOS = ['progM', 'progT', 'caminata', 'diag'];
+// El ciclo más reciente del joven en su sección actual que ya tiene actividades elegidas
+async function cicloVigente(u) {
+  if (!u || !u.seccion) return null;
+  return (await API.localRecords(u.email)).filter(r => r.type === 'ciclo' && !r.deleted && r.data && r.data.seccion === u.seccion && !esHistorico(r, u)
+    && r.data.plan && (r.data.plan.sel || []).length).sort((a, b) => b.updated - a.updated)[0] || null;
+}
+// La progresión guarda una copia del plan (cicloRef): de ahí sale lo que se muestra. Se actualiza al abrirla, mientras no esté validada.
+async function refreshCicloRef(rec, u) {
+  if (!PROG_TIPOS.includes(rec.type) || !u || esHistorico(rec, u) || rec.status === 'approved') return;
+  const c = await cicloVigente(u); if (!c) return;
+  const ref = { sec: u.seccion, title: c.title, plan: JSON.parse(JSON.stringify(c.data.plan)) };
+  let cambio = JSON.stringify(rec.data.cicloRef) !== JSON.stringify(ref);
+  if (cambio) rec.data.cicloRef = ref;
+  if (rec.type === 'caminata') {   // el sendero propuesto es el eje en el que el ciclo hace énfasis
+    const def = senderoPorDefecto(rec.data);
+    (rec.data.senderos || []).forEach(s => { if (def && s.sendero !== def) { s.sendero = def; cambio = true; } });
+  }
+  if (cambio) await API.saveRecord(rec);
+}
 async function viewHome() {
   setHeader(); app().className = 'wide';
   const u = me();
   const recs = (await API.localRecords(u.email)).filter(r => !r.deleted).sort((a, b) => b.updated - a.updated);
+  const hayCiclo = !!(await cicloVigente(u));
   app().innerHTML = `
     ${secBanner(u)}
+    <div id="ciclo-oficial-home"></div>
+    <div id="sesiones-home"></div>
     <div class="panel">
       <b>Crear nuevo</b>
       <div class="new-grid" style="margin-top:10px">
-        ${formsFor(u.seccion).map(k => [k, FORMS[k]]).map(([k, F], i) => `<button class="new-card" data-new="${k}" style="--c:${F.color}">${artImg(u.seccion, i, 'deco')}<b>${esc(F.label)}</b><small>${esc(F.sub)}</small></button>`).join('')}
+        ${formsFor(u.seccion).map(k => [k, FORMS[k]]).map(([k, F], i) => { const lock = PROG_TIPOS.includes(k) && !hayCiclo;
+          return `<button class="new-card" data-new="${k}"${lock ? ' data-lock="1"' : ''} style="--c:${F.color}${lock ? ';opacity:.55' : ''}">${artImg(u.seccion, i, 'deco')}<b>${esc(F.label)}</b><small>${lock ? '🔒 Primero llena tu ciclo' : esc(F.sub)}</small></button>`; }).join('')}
       </div>
     </div>
     <div class="panel">
       <div style="display:flex;justify-content:space-between;align-items:center"><b>Mis registros</b>
         ${API.isDemo() ? '' : '<button class="btn sec" id="sync" style="min-height:36px;padding:6px 12px">Sincronizar</button>'}</div>
       <div style="margin-top:8px" id="home-records">${colsHtml(recs, 'Aún sin registros.', u.seccion)}</div>
-    </div>`;
+    </div>
+    <div id="playera-home"></div>`;
   app().onclick = homeClick(recs);
+  if (u.rol === 'scout' && u.seccion && CATALOGO[u.seccion]) API.secGet(u.seccion).then(rs => {   // última versión aprobada del ciclo de su sección
+    const el = $('#ciclo-oficial-home'); if (el) el.innerHTML = cicloOficialesJoven(u.seccion, rs.filter(x => x.type === 'cicloOficial'));
+    const es = $('#sesiones-home'); if (es) es.innerHTML = calendarioHomeHtml(rs) + (esClanJoven(u) ? clanProgramaHomeHtml() : '');
+    const pl = $('#playera-home'); if (pl && typeof playeraHtml === 'function') { const g = plyGanadas(rs, u.email); pl.innerHTML = playeraHtml(u.seccion, g); playeraBind(pl.firstElementChild, u.seccion, g); }
+  }).catch(() => {});
   const sb = $('#sync'); if (sb) sb.onclick = async () => { toast('Sincronizando…'); try { await API.sync(); toast('Respaldado en Drive ✓'); viewHome(); } catch (e) { toast('No se pudo sincronizar: ' + e.message, 3500); } };
   if (!API.isDemo()) API.sync().then(() => { if ($('#home-records')) refreshList(); }).catch(() => {});
 }
@@ -142,15 +174,20 @@ async function refreshList() {
 
 function homeClick(recs) {
   return async e => {
+    if (e.target.closest('[data-cal-joven]')) return viewCalendarioJoven();
+    if (e.target.closest('[data-ses-clan]')) { S.sesSec = 'Clan'; S.sesAbierta = null; return viewProgramaSemanal(); }
     const n = e.target.closest('[data-new]'), o = e.target.closest('[data-open]');
     if (n) {
+      if (n.dataset.lock) return toast('Primero llena tu ciclo: elige tus actividades en “Ciclo de programa”.', 3500);
       const type = n.dataset.new, u = me();
-      const rec = { key: u.email + '|' + uid('r'), owner: u.email, type, title: FORMS[type].label + ' ' + new Date().toLocaleDateString('es-MX', { month: 'short', year: 'numeric' }), data: newData(type, u), photos: [] };
+      const rec = { key: u.email + '|' + uid('r'), owner: u.email, sec: u.seccion || '', type, title: type === 'ciclo' ? tituloCiclo({}) : FORMS[type].label + ' ' + new Date().toLocaleDateString('es-MX', { month: 'short', year: 'numeric' }), data: newData(type, u), photos: [] };
       rec.id = rec.key.split('|')[1];
+      await refreshCicloRef(rec, u);
       await API.saveRecord(rec);
-      openEditor(rec, false, u.email, u.nombre);
+      openEditor(rec, false, u.email, u.nombre, null, true);
     } else if (o) {
       const r = recs.find(x => x.id === o.dataset.open);
+      await refreshCicloRef(r, me());
       openEditor(r, false, me().email, me().nombre);
     }
   };
@@ -164,20 +201,26 @@ function rolName(u) {
 }
 
 // ---------------- SCOUTER / ADMINISTRACIÓN ----------------
-function scouterTabBar(activeTab) {
+// Módulos del scouter: la misma lista alimenta las tarjetas del Inicio y la barra de pestañas de cada módulo
+const SC_INFO = {
+  membresia: ['👥 Membresía', 'Integrantes de tus secciones: altas, bajas y enlaces', '#3b1d8a'],
+  ciclos: ['🔄 Ciclos de Programa', 'Planes de ciclo de los jóvenes consolidados', '#0f766e'],
+  consolidacion: ['🧮 Consolidación ciclos', 'Arma y aprueba el ciclo oficial de la sección', '#6d28d9'],
+  programa: ['📋 Programa Semanal', 'Programa de cada reunión, asistencia y cuotas', '#1d4ed8'],
+  evaluacion: ['⭐ Evaluación', 'Evalúa cómo salió cada programa', '#b45309'],
+  informes: ['📊 Informes Mensuales', 'Informe del mes, finanzas y consolidado', '#be185d'],
+  catalogo: ['📚 Guía de progresión', 'Actividades, especialidades e insignias por sección', '#15803d'],
+  calendario: ['📅 Calendario', 'Reuniones, salidas y campamentos por mes', '#0369a1']
+};
+function scouterTabs() {
   const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
-  const tabs = isGlobal ? [
-    { id: 'membresia', label: '👥 Membresía', fn: viewScouter },
-    { id: 'ciclos', label: '🔄 Ciclos de Programa', fn: viewCiclosConsolidados },
-    { id: 'informes', label: '📊 Informes Mensuales', fn: viewInformesMensuales },
-    { id: 'calendario', label: '📅 Calendario', fn: viewCalendario }
-  ] : [
-    { id: 'membresia', label: '👥 Membresía', fn: viewScouter },
-    { id: 'programa', label: '📋 Programa Semanal', fn: viewProgramaSemanal },
-    { id: 'informes', label: '📊 Informe Mensual', fn: viewInformesMensuales },
-    { id: 'calendario', label: '📅 Calendario', fn: viewCalendario }
-  ];
+  const ids = isGlobal ? ['membresia', 'ciclos', 'consolidacion', 'programa', 'evaluacion', 'informes', 'catalogo', 'calendario']
+    : ['membresia', 'programa', 'evaluacion', 'informes', 'consolidacion', 'catalogo', 'calendario'];
+  return ids.map(id => ({ id, label: SC_INFO[id][0], sub: SC_INFO[id][1], color: SC_INFO[id][2] }));
+}
 
+function scouterTabBar(activeTab) {
+  const tabs = [{ id: 'inicio', label: '🏠 Inicio' }, ...scouterTabs()];
   return `
     <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:10px;margin-bottom:14px;border-bottom:1px solid var(--bd);-webkit-overflow-scrolling:touch">
       ${tabs.map(t => `
@@ -190,17 +233,55 @@ function scouterTabBar(activeTab) {
 }
 
 function bindTabBarEvents() {
-  const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
   document.querySelectorAll('[data-nav-tab]').forEach(btn => {
     btn.onclick = () => {
       const tab = btn.dataset.navTab;
-      if (tab === 'membresia') viewScouter();
+      if (tab === 'inicio') viewScouterInicio();
+      else if (tab === 'membresia') viewScouter();
       else if (tab === 'ciclos') viewCiclosConsolidados();
       else if (tab === 'programa') viewProgramaSemanal();
+      else if (tab === 'evaluacion') viewEvaluacion();
+      else if (tab === 'catalogo') viewCatalogo();
+      else if (tab === 'consolidacion') viewConsolidacion();
       else if (tab === 'informes') viewInformesMensuales();
       else if (tab === 'calendario') viewCalendario();
     };
   });
+}
+
+// Inicio del scouter: una tarjeta por módulo, con avisos de lo que espera su atención
+async function viewScouterInicio() {
+  setHeader(); app().className = 'wide';
+  const u = me();
+  app().innerHTML = `<h2>Hola, ${esc(u.nombre.split(' ')[0])}</h2>
+    <div class="new-grid">${scouterTabs().map(t => `<button class="new-card" data-nav-tab="${t.id}" style="--c:${t.color};padding-right:14px"><b>${t.label}</b><small>${esc(t.sub)}</small><span id="av-${t.id}" style="display:none;margin-top:8px;background:#fff;color:#92400e;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700"></span></button>`).join('')}</div>`;
+  bindTabBarEvents();
+  scAvisos(u);
+}
+async function scAvisos(u) {
+  const poner = (id, txt) => { const el = document.getElementById('av-' + id); if (el && txt) { el.textContent = txt; el.style.display = 'inline-block'; } };
+  const pl = (n, a, b) => n + ' ' + (n === 1 ? a : b), yo = u.email, { secs } = sesSecciones(u), hoy = isoLocal(new Date());
+  const cargas = (await Promise.all(secs.map(x => API.secGet(x).then(rs => ({ sec: x, rs })).catch(() => null)))).filter(Boolean);
+  let porValidar = 0, avisos = 0, porEvaluar = 0, informes = 0, prox = '';
+  cargas.forEach(c => {
+    const ses = c.rs.filter(r => r.type === 'sesion' && r.data && !r.deleted);
+    ses.forEach(r => {
+      const A = sesAsisDe(r);
+      if (A.estado === 'enviada' && (A.req || []).some(q => q.email === yo) && !(A.votos || {})[yo]) porValidar++;
+      avisos += sesAvisos(r, yo).length;
+      if (A.estado === 'validada' && (r.data.fecha || '9999') <= hoy && !evCerrada(r)) porEvaluar++;
+      if (r.data.fecha && r.data.fecha >= hoy && (!prox || r.data.fecha < prox)) prox = r.data.fecha;
+    });
+    informes += c.rs.filter(r => r.type === 'informe' && !r.deleted && r.status === 'sent' && r.review && (r.review.req || []).some(q => q.email === yo) && !(r.review.votos || {})[yo]).length;
+  });
+  poner('programa', porValidar ? pl(porValidar, 'programa por validar', 'programas por validar') : avisos ? '🔔 ' + pl(avisos, 'aviso', 'avisos') : '');
+  poner('evaluacion', porEvaluar ? pl(porEvaluar, 'programa por evaluar', 'programas por evaluar') : '');
+  poner('informes', informes ? pl(informes, 'informe por aprobar', 'informes por aprobar') : '');
+  poner('calendario', prox ? 'Próximo: ' + sesFechaTxt(prox) : '');
+  try {
+    const { isGlobal } = sesSecciones(u), m = (await API.scouts()).filter(x => x.rol !== 'scouter' && x.rol !== 'inactivo' && (isGlobal || secs.includes(x.seccion || '')));
+    poner('membresia', pl(m.length, 'integrante activo', 'integrantes activos'));
+  } catch (e) { /* sin avisos de membresía */ }
 }
 
 function filterScouts(list) {
@@ -398,6 +479,16 @@ function userModal(user = null) {
           <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Fecha de nacimiento</label>
           <input type="date" id="nu_nac" value="${esc(user ? user.fecha_nac : '')}">
         </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:140px">
+            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Fecha de ingreso al grupo</label>
+            <input type="date" id="nu_ing" value="${esc(user ? (user.ingreso || '') : '')}">
+          </div>
+          <div style="flex:1;min-width:140px">
+            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Vencimiento de membresía</label>
+            <input type="date" id="nu_ven" value="${esc(user ? (user.vence || '') : '')}">
+          </div>
+        </div>
         <div>
           <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Sección</label>
           <select id="nu_sec">
@@ -492,6 +583,8 @@ function userModal(user = null) {
     const email = $('#nu_email', m).value.trim().toLowerCase();
     const cum = $('#nu_cum', m).value.trim().toUpperCase();
     const fecha_nac = $('#nu_nac', m).value;
+    const ingreso = $('#nu_ing', m).value;
+    const vence = $('#nu_ven', m).value;
     const rol = isGlobal ? ($('#nu_rol', m) ? $('#nu_rol', m).value : 'scout') : (user ? user.rol : 'scout');
     const seccion = $('#nu_sec', m) ? $('#nu_sec', m).value : '';
     const asignados = isGlobal && rol === 'scouter' && $('#nu_asignados', m) ? $('#nu_asignados', m).value.trim() : '';
@@ -510,6 +603,8 @@ function userModal(user = null) {
         nombre,
         cum,
         fecha_nac,
+        ingreso,
+        vence,
         rol,
         seccion,
         asignados
@@ -528,11 +623,12 @@ async function viewScoutRecords(email, nombre, seccion = null) {
   const scout = (S.scouts || []).find(s => (s.email && s.email === email) || s.nombre === nombre);
   const sec = seccion || (scout && scout.seccion) || '';
   app().className = 'wide';
-  app().innerHTML = `<button class="back" id="bk">← Mis integrantes</button><h2>${esc(nombre)}</h2><div class="panel" id="rl">Cargando…</div>`;
+  app().innerHTML = `<button class="back" id="bk">← Mis integrantes</button><h2>${esc(nombre)}</h2><div class="panel" id="rl">Cargando…</div><div id="playera-sc"></div>`;
   $('#bk').onclick = viewScouter;
   try {
     const recs = (await API.scoutRecords(email, sec)).sort((a, b) => b.updated - a.updated);
     $('#rl').innerHTML = colsHtml(recs, 'Sin registros.', sec);
+    if (typeof playeraHtml === 'function' && sec) API.secGet(sec).then(rs => { const el = $('#playera-sc'), g = plyGanadas(rs, email); if (el) { el.innerHTML = playeraHtml(sec, g, 'Playera de insignias de ' + nombre); playeraBind(el.firstElementChild, sec, g); } }).catch(() => {});
     $('#rl').onclick = e => {
       const b = e.target.closest('[data-open]');
       if (b) {
@@ -564,13 +660,67 @@ async function copyDialog() {
 }
 
 // ---------------- EDITOR ----------------
-function openEditor(rec, ro, owner, ownerName, seccion = null) {
+function openEditor(rec, ro, owner, ownerName, seccion = null, isNew = false) {
   const isApproved = rec.status === 'approved';
   const isScout = me() && me().rol === 'scout';
-  const effectiveRo = ro || (isScout && isApproved);
+  const historico = isScout && owner === me().email && esHistorico(rec, me());
+  const effectiveRo = ro || (isScout && isApproved) || historico;
   S.rec = rec; S.ro = effectiveRo; S.owner = owner; S.ownerName = ownerName; S.seccion = seccion; S.pdfUrl = null;
   if (!ro) S.back = viewHome;
+  // el joven edita su propio registro: grupo, provincia, sección y órgano único quedan fijos según su cuenta
+  if (!effectiveRo && isScout && owner === me().email && applyFixed(rec, me())) scheduleSave();
+  if (!effectiveRo && rec.type === 'ciclo' && !periodoErr(rec.data.pIni, rec.data.pFin) && rec.title !== tituloCiclo(rec.data)) { rec.title = tituloCiclo(rec.data); scheduleSave(); }   // el nombre del ciclo sale de su periodo
+  S.isNew = isNew; S.snap = snapOf(rec); S.title0 = rec.title;
   drawEditor();
+}
+
+// ---- botón "Atrás": no deja registros vacíos y pregunta si hay información sin confirmar ----
+const snapOf = r => JSON.stringify({ title: r.title, data: r.data, photos: r.photos || [] });
+// quita vacíos para comparar el contenido real que escribió el joven
+function canon(v) {
+  if (Array.isArray(v)) { const a = v.map(canon).filter(x => x !== undefined); return a.length ? a : undefined; }
+  if (v && typeof v === 'object') {
+    const o = {}; Object.keys(v).sort().forEach(k => { const c = canon(v[k]); if (c !== undefined) o[k] = c; });
+    return Object.keys(o).length ? o : undefined;
+  }
+  if (typeof v === 'string') return v.trim() === '' ? undefined : v.trim();
+  return v === false || v == null ? undefined : v;
+}
+function isPristine(rec) {
+  if ((rec.photos || []).length || rec.title !== S.title0) return false;
+  const base = { type: rec.type, data: newData(rec.type, me()) };
+  applyFixed(base, me());
+  return JSON.stringify(canon({ ...rec.data, cicloRef: undefined })) === JSON.stringify(canon(base.data));
+}
+function askSave(isNew) {
+  return new Promise(res => {
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = `<div class="box"><h3 style="margin-top:0">${isNew ? '¿Guardar este registro?' : '¿Guardar los cambios?'}</h3>
+      <p style="margin:0 0 6px;color:var(--mut)">${isNew ? 'Escribiste información y aún no lo has guardado.' : 'Hiciste cambios en este registro.'}</p>
+      <div class="acts" style="flex-wrap:wrap"><button class="btn sec" id="ms">Seguir editando</button>
+        <button class="btn sec" id="md" style="color:#b91c1c;border-color:#b91c1c">${isNew ? 'Descartar' : 'Descartar cambios'}</button>
+        <button class="btn" id="mg">Guardar</button></div></div>`;
+    document.body.appendChild(m);
+    const done = v => { m.remove(); res(v); };
+    $('#ms', m).onclick = () => done('stay'); $('#md', m).onclick = () => done('discard'); $('#mg', m).onclick = () => done('save');
+  });
+}
+async function goBack() {
+  const rec = S.rec;
+  if (!rec || S.ro || !me() || me().rol !== 'scout' || S.owner !== me().email) return S.back();
+  clearTimeout(S.saveT);
+  const finish = () => { S.rec = null; S.back(); };
+  if (isPristine(rec) && (!rec.status || rec.status === 'draft')) {
+    rec.deleted = true; rec.data = {}; rec.photos = [];
+    await API.saveRecord(rec); scheduleSync(); return finish();
+  }
+  if (!S.isNew && snapOf(rec) === S.snap) { await API.saveRecord(rec); return finish(); }
+  const r = await askSave(S.isNew);
+  if (r === 'stay') return;
+  if (r === 'save') { await API.saveRecord(rec); scheduleSync(); return finish(); }
+  if (S.isNew) { rec.deleted = true; rec.data = {}; rec.photos = []; }
+  else { const o = JSON.parse(S.snap); Object.assign(rec, { title: o.title, data: o.data, photos: o.photos }); }
+  await API.saveRecord(rec); scheduleSync(); finish();
 }
 
 function drawEditor() {
@@ -581,11 +731,12 @@ function drawEditor() {
   app().onclick = null;
   app().innerHTML = `
     <button class="back" id="bk">← ${isScouter ? 'Volver' : 'Mis registros'}</button>
+    ${!isScouter && esHistorico(rec, me()) ? `<div class="hint" style="background:#f1f5f9;border-color:#cbd5e1;color:#334155"><b>📚 Histórico de ${esc(rec.sec)}</b>. Lo hiciste cuando estabas en esa sección; se conserva tal cual y es de solo lectura.</div>` : ''}
     ${rec.status === 'approved' ? `<div class="hint" style="background:#dcfce7;border-color:#86efac;color:#166534"><b>✅ Formato validado por el Scouter</b>. Queda protegido contra modificaciones del joven.</div>` : (rec.status === 'submitted' ? `<div class="hint" style="background:#fef3c7;border-color:#fde68a;color:#92400e"><b>⏳ Enviado a revisión</b>. Tu scouter lo validará próximamente.</div>` : '')}
     ${isScouter ? `<div class="hint">Vista del scouter. Integrante: <b>${esc(S.ownerName)}</b></div>` : ''}
     <div class="panel">
       <label class="lbl">${esc(F.label)} — nombre del registro</label>
-      <input type="text" class="title-input" id="rt" value="${esc(rec.title)}"${ro ? ' disabled' : ''}>
+      <input type="text" class="title-input" id="rt" value="${esc(rec.title)}"${ro || rec.type === 'ciclo' ? ' disabled' : ''}>${rec.type === 'ciclo' && !ro ? '<small style="display:block;color:var(--mut);margin-top:4px">El nombre del ciclo se toma del periodo que eliges abajo.</small>' : ''}
       <div class="status" id="st">${ro ? '' : 'Guardado'}</div>
     </div>
     <div class="panel" id="form">${renderForm(rec.type, rec.data, ro)}</div>
@@ -602,10 +753,14 @@ function drawEditor() {
       ${isScouter && (rec.type === 'acta' || rec.type === 'ciclo') ? '<button class="btn sec" id="cp">Copiar a…</button>' : ''}
       <button class="btn" id="pdf">📄 Imprimir / PDF</button>
     </div>`;
-  $('#bk').onclick = $('#bk2').onclick = () => S.back();
+  $('#bk').onclick = $('#bk2').onclick = goBack;
   $('#pdf').onclick = doPdf;
   if ($('#cp')) $('#cp').onclick = copyDialog;
   if ($('#subm')) $('#subm').onclick = () => {
+    if (S.rec.status !== 'submitted') {   // un ciclo incompleto no se envía: el scouter no puede completarlo por el joven
+      const falta = faltantesEnvio(S.rec);
+      if (falta.length) return toast('Para solicitar la validación de tu ciclo falta: ' + falta.join('; ') + '.', 6000);
+    }
     S.rec.status = S.rec.status === 'submitted' ? 'draft' : 'submitted';
     scheduleSave(); drawEditor();
     toast(S.rec.status === 'submitted' ? 'Solicitud de validación enviada al Scouter' : 'Guardado como borrador');
@@ -670,7 +825,7 @@ function drawEditor() {
     }
   };
   if (!ro) {
-    $('#rt').oninput = e => { S.rec.title = e.target.value; scheduleSave(); };
+    if (S.rec.type !== 'ciclo') $('#rt').oninput = e => { S.rec.title = e.target.value; scheduleSave(); };
     $('#del').onclick = deleteRec;
     $('#pf').onchange = addPhotos;
   }
@@ -688,8 +843,30 @@ function updateTotals() {
   t.innerHTML = `<span>En el local: ${c.local}</span><span>Fuera del local: ${c.fuera}</span><span>Total: ${c.total}</span>`;
 }
 
+// Listas de mes y año (mesSelHtml): arman 'AAAA-MM' en su campo oculto y avisan del cambio
+document.addEventListener('change', e => {
+  const s = e.target.closest && e.target.closest('.mes-sel select'); if (!s) return;
+  const box = s.closest('.mes-sel'), h = box.querySelector('input[type=hidden]'), sm = box.querySelector('[data-mes=m]'), sy = box.querySelector('[data-mes=y]');
+  if (sm.value && !sy.value) sy.value = String(new Date().getFullYear());   // con solo el mes elegido se toma el año en curso
+  h.value = sm.value && sy.value ? sy.value + '-' + String(sm.value).padStart(2, '0') : '';
+  h.dispatchEvent(new Event('input', { bubbles: true })); h.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
+document.addEventListener('change', e => {
+  const s = e.target.closest && e.target.closest('.cuat-sel select'); if (!s) return;
+  const box = s.closest('.cuat-sel'), h = box.querySelector('input[type=hidden]'), sc = box.querySelector('[data-cuat=c]'), sy = box.querySelector('[data-cuat=y]');
+  if (sc.value && !sy.value) sy.value = String(new Date().getFullYear());   // con solo el ciclo elegido se toma el año en curso
+  if (!sc.value || !sy.value) return;   // hasta que no estén los dos no hay periodo
+  h.value = sy.value + '-' + String(sc.value).padStart(2, '0');
+  h.dispatchEvent(new Event('input', { bubbles: true })); h.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
 function onField(e) {
   const el = e.target, p = el.dataset.path; if (!p || S.ro) return;
+  if (p === 'cuat') {   // ciclo de programa: el periodo y el nombre salen del cuatrimestre elegido
+    const d = S.rec.data; d.pIni = el.value; d.pFin = mesMas(el.value, 3); derivarPeriodo(d); S.rec.title = tituloCiclo(d); delete d.cuat;
+    scheduleSave(); return drawEditor();
+  }
   setPath(S.rec.data, p, el.type === 'checkbox' ? el.checked : el.value);
   if (p === 'nombre' && el.value.trim()) {
     const inputTitle = $('#rt');
@@ -698,8 +875,17 @@ function onField(e) {
       inputTitle.value = S.rec.title;
     }
   }
+  const n4 = /^(r\d_\d+)_[icap]$/.exec(p);   // Clan: el nivel que se imprime es el más alto que respondió
+  if (n4) {
+    const d = S.rec.data, has = s => String(d[n4[1] + '_' + s] || '').trim() !== '';
+    const niv = has('p') ? 'Comparto' : has('a') ? 'Aplico' : has('c') ? 'Conozco' : has('i') ? 'Identifico' : '';
+    d[n4[1]] = niv;
+    const box = el.closest('.fld'), nota = box && box.querySelector('.nivel-imp');
+    if (nota) nota.innerHTML = niv ? `Nivel que se imprime: <b>${esc(niv)}</b> (el más alto que has respondido)` : '';
+  }
   updateTotals(); scheduleSave();
   if (/senderos\.\d+\.sendero$/.test(p)) drawPhotos();
+  if (p === 'organo') drawEditor();   // muestra u oculta "nombre de patrulla / equipo"
 }
 
 function onFormClick(e) {
@@ -710,13 +896,27 @@ function onFormClick(e) {
     setPath(S.rec.data, t.dataset.eje, cur === n ? '' : n);
     t.parentElement.querySelectorAll('.eje-btn').forEach(b => b.classList.toggle('on', +b.dataset.n === (cur === n ? 0 : n)));
     scheduleSave();
+  } else if (t.dataset.plan) {
+    const d = S.rec.data, p = d.plan || {};
+    if (t.dataset.plan === 'eje' && p.eje && p.eje !== t.dataset.v && ((p.sel || []).length || (p.esp || []).length)
+        && !confirm('Al cambiar de eje se borra lo que ya elegiste en este plan. ¿Continuar?')) return;
+    let x;
+    if (t.dataset.plan === 'add') {
+      const box = t.closest('[data-otro]');
+      x = { texto: box.querySelector('.otro-t').value, n: +box.querySelector('.otro-n').value };
+    }
+    const msg = planClick(d, t.dataset.plan, t.dataset.v, x);
+    if (msg) return toast(msg);
+    t.closest('.plan').outerHTML = renderPlan(d, 'plan', false);
+    scheduleSave();
   } else if (t.dataset.ods) {
     let arr = getPath(S.rec.data, t.dataset.ods); if (!Array.isArray(arr)) arr = [];
     const n = +t.dataset.n; arr = arr.includes(n) ? arr.filter(x => x !== n) : [...arr, n].sort((a, b) => a - b);
     setPath(S.rec.data, t.dataset.ods, arr); t.classList.toggle('on'); scheduleSave();
   } else if (t.dataset.add) {
     let arr = getPath(S.rec.data, t.dataset.add); if (!Array.isArray(arr)) { arr = []; setPath(S.rec.data, t.dataset.add, arr); }
-    arr.push({}); scheduleSave(); drawEditor();
+    arr.push(S.rec.type === 'caminata' && t.dataset.add === 'senderos' ? { sendero: senderoPorDefecto(S.rec.data) } : {});
+    scheduleSave(); drawEditor();
   } else if (t.dataset.del) {
     if (!confirm('¿Quitar este elemento?')) return;
     getPath(S.rec.data, t.dataset.del).splice(+t.dataset.i, 1); scheduleSave(); drawEditor();
@@ -820,280 +1020,148 @@ async function doPdf() {
 
 // ---------------- MÓDULOS DE ADMINISTRADOR Y SCOUTER ----------------
 
-// Helper para clasificar actividades del calendario
-function getActClass(txt) {
-  if (!txt) return null;
-  const t = String(txt).toLowerCase().trim();
-  if (t === 'local') return { type: 'local', label: 'Local', bg: '#dcfce7', color: '#166534', border: '#86efac' };
-  if (t.includes('campamento') || t.includes('excursión') || t.includes('excursion') || t.includes('salida') || t.includes('paseo') || t.includes('balseada') || t.includes('tiamba') || t.includes('patzingo') || t.includes('eeas')) {
-    return { type: 'camp', label: 'Salida / Campamento', bg: '#ffedd5', color: '#9a3412', border: '#fdba74' };
+// 1. CALENDARIO: se llena solo con los programas de cada sección (fecha, hora de inicio, tipo, lugar y eje temático). El scouter ve las 4 secciones; el joven, la suya.
+const CAL_SECS = ['Manada', 'Tropa', 'Comunidad', 'Clan'];
+// Columnas del calendario del scouter: las 4 secciones y "Grupo" = Scouters y Dirigentes (consejo de grupo, juntas de scouters...; las agrega un administrador y las ven todos los scouters)
+const CAL_COLS = [...CAL_SECS, 'Grupo'];
+const calMeta = x => x === 'Grupo' ? { color: '#5b21b6', nombre: 'Scouters y Dirigentes' } : CATALOGO[x];
+const CAL_GRUPO_COL = { bg: '#ede9fe', c: '#5b21b6', bd: '#c4b5fd' };
+const calEsAdmin = () => { const u = me(); return !!u && u.rol === 'scouter' && ((u.asignados || []).indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com'); };
+const calDeSesion = (sec, r) => { const d = r.data || {}; return { sec, id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: d.tipo || 'Reunión', lugar: d.lugar || '', eje: (d.prog && d.prog.eje) || '', estado: (r.asis && r.asis.estado) || 'borrador' }; };
+const calTipoCol = t => t === 'Salida' || t === 'Campamento' ? { bg: '#ffedd5', c: '#9a3412', bd: '#fdba74' } : t === 'Servicio' ? { bg: '#f3e8ff', c: '#6b21a8', bd: '#d8b4fe' } : t === 'Otro' ? { bg: '#e0f2fe', c: '#0369a1', bd: '#7dd3fc' } : { bg: '#f0fdf4', c: '#166534', bd: '#86efac' };
+const calMesDe = e => Number(e.fecha.slice(5, 7));
+const calDiaTxt = f => { const t = new Date(f + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'long' }); return t.charAt(0).toUpperCase() + t.slice(1); };
+
+// Estado de la vista: año y meses elegidos (por defecto, el año del próximo programa y sus meses con programas)
+function calInicia(eventos) {
+  const hoy = isoLocal(new Date()), prox = eventos.map(e => e.fecha).filter(f => f >= hoy).sort()[0];
+  if (!S.calAnio) S.calAnio = Number((prox || hoy).slice(0, 4));
+  if (!Array.isArray(S.calMeses)) {
+    const ms = [...new Set(eventos.filter(e => e.fecha.startsWith(S.calAnio + '-')).map(calMesDe))].sort((x, y) => x - y);
+    S.calMeses = ms.length ? ms : [Number(hoy.slice(5, 7))];
   }
-  if (t.includes('servicio') || t.includes('maraton') || t.includes('aztecavo') || t.includes('reforestación') || t.includes('reforestacion') || t.includes('carrera') || t.includes('km de peso') || t.includes('posada') || t.includes('fuego') || t.includes('desfile') || t.includes('traslado')) {
-    return { type: 'service', label: 'Servicio / Grupo', bg: '#f3e8ff', color: '#6b21a8', border: '#d8b4fe' };
-  }
-  if (t.includes('consejo') || t.includes('junta') || t.includes('capacitación') || t.includes('capacitacion') || t.includes('cim') || t.includes('asamblea') || t.includes('café') || t.includes('cafe') || t.includes('sesión') || t.includes('sesion')) {
-    return { type: 'adults', label: 'Consejo / Adultos', bg: '#dbeafe', color: '#1e40af', border: '#93c5fd' };
-  }
-  if (t.includes('suspensión') || t.includes('suspension') || t.includes('vacaciones')) {
-    return { type: 'suspend', label: 'Suspensión', bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
-  }
-  if (t.includes('actividad económica') || t.includes('actividad economica') || t.includes('bolis')) {
-    return { type: 'economic', label: 'Actividad Económica', bg: '#fef9c3', color: '#854d0e', border: '#fde047' };
-  }
-  return { type: 'other', label: 'Actividad', bg: '#e0f2fe', color: '#0369a1', border: '#7dd3fc' };
+  if (!S.calSecs) S.calSecs = { Manada: true, Tropa: true, Comunidad: true, Clan: true, Grupo: true };
+  if (S.calSecs.Grupo === undefined) S.calSecs.Grupo = true;
 }
-
-// 1. CALENDARIO
-function viewCalendario() {
+function calFiltrados(eventos, scouter) {
+  const q = (S.calQ || '').toLowerCase().trim();
+  return eventos.filter(e => e.fecha.startsWith(S.calAnio + '-') && S.calMeses.includes(calMesDe(e)) && (!scouter || S.calSecs[e.sec])
+    && (!q || `${e.fecha} ${sesFechaTxt(e.fecha)} ${e.sec} ${e.tipo} ${e.lugar} ${e.eje} ${e.titulo || ''} ${e.notas || ''}`.toLowerCase().includes(q)))
+    .sort((x, y) => x.fecha.localeCompare(y.fecha) || (x.hora || '').localeCompare(y.hora || ''));
+}
+function calControlesHtml(eventos, scouter) {
+  const cuenta = m => eventos.filter(e => e.fecha.startsWith(S.calAnio + '-') && calMesDe(e) === m && (!scouter || S.calSecs[e.sec])).length;
+  const todos = MESES_LARGO.every((_, i) => S.calMeses.includes(i + 1));
+  return `<div class="panel" style="margin-bottom:12px;padding:12px">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      <input type="text" id="calSearchInput" placeholder="🔍 Buscar por fecha, lugar, tipo o eje..." value="${esc(S.calQ || '')}" style="flex:1;min-width:220px;padding:7px 12px;font-size:13px;border:1px solid var(--bd);border-radius:6px">
+      <span style="white-space:nowrap"><button class="btn sec" data-cal-anio="-1" style="padding:3px 10px;min-height:0">‹</button> <b id="cal-anio" style="display:inline-block;min-width:48px;text-align:center">${S.calAnio}</b> <button class="btn sec" data-cal-anio="1" style="padding:3px 10px;min-height:0">›</button></span>
+      <div style="display:flex;gap:6px"><button class="btn ${todos ? '' : 'sec'}" data-cal-todo="1" style="padding:5px 10px;font-size:12px;border-radius:6px">${todos ? '✓ Todo el año' : 'Todo el año'}</button><button class="btn sec" data-cal-nada="1" style="padding:5px 10px;font-size:12px;border-radius:6px">Limpiar</button></div></div>
+    <div style="display:flex;gap:4px;overflow-x:auto;padding-bottom:6px;-webkit-overflow-scrolling:touch;align-items:center">
+      <span style="font-size:12px;font-weight:700;margin-right:4px">Meses:</span>
+      ${MESES_LARGO.map((m, i) => { const on = S.calMeses.includes(i + 1), n = cuenta(i + 1); return `<button class="btn ${on ? '' : 'sec'}" data-cal-mes="${i + 1}" style="padding:3px 9px;font-size:12px;border-radius:12px;white-space:nowrap;${on ? 'background:var(--p);color:#fff' : 'color:var(--mut)'}">${on ? '✓ ' : ''}${m}${n ? ` <small>(${n})</small>` : ''}</button>`; }).join('')}</div>
+    ${scouter ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--bd);padding-top:8px;margin-top:6px"><span style="font-size:12px;font-weight:700">Secciones:</span>
+      ${CAL_COLS.map(x => `<label style="display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input type="checkbox" data-cal-sec="${x}"${S.calSecs[x] ? ' checked' : ''}><span style="background:${calMeta(x).color};color:${x === 'Manada' ? '#422006' : '#fff'};padding:2px 8px;border-radius:4px;font-weight:700">${x === 'Grupo' ? 'Scouters y Dirigentes' : x}</span></label>`).join('')}
+      <small style="color:var(--mut)">Los programas en borrador se ven atenuados.</small></div>` : ''}</div>`;
+}
+const CAL_TH = 'padding:8px 10px;font-size:12px;font-weight:700;border:1px solid #cbd5e1;';
+function calTablaHtml(eventos, scouter) {
+  const evs = calFiltrados(eventos, scouter), td = 'padding:7px 9px;border:1px solid #cbd5e1;font-size:12px;vertical-align:middle;';
+  if (!evs.length) return '<div class="panel"><p class="empty" style="margin:0">No hay programas en los meses o filtros seleccionados.</p></div>';
+  if (!scouter) {
+    const hoy = isoLocal(new Date());
+    return `<div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden"><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;text-align:left;min-width:520px">
+      <thead><tr style="background:#f8fafc"><th style="${CAL_TH}">Fecha</th><th style="${CAL_TH}">Hora de inicio</th><th style="${CAL_TH}">Tipo</th><th style="${CAL_TH}">Lugar</th><th style="${CAL_TH}">Eje temático</th></tr></thead><tbody>
+      ${evs.map((e, i) => { const k = calTipoCol(e.tipo), pas = e.fecha < hoy; return `<tr style="background:${i % 2 ? '#fcfcfd' : '#fff'};${pas ? 'opacity:.6' : ''}"><td style="${td}font-weight:700">${esc(sesFechaTxt(e.fecha))}</td><td style="${td}">${esc(e.hora || '—')}</td><td style="${td}"><span class="badge" style="background:${k.bg};color:${k.c}">${esc(e.tipo)}</span></td><td style="${td}">${esc(e.lugar || '—')}</td><td style="${td}">${esc(e.eje || '—')}</td></tr>`; }).join('')}
+      </tbody></table></div></div>`;
+  }
+  const cols = CAL_COLS.filter(x => S.calSecs[x]), fechas = [...new Set(evs.map(e => e.fecha))];
+  const dup = []; evs.forEach(e => { if (e.sec !== 'Grupo' && evs.filter(o => o.sec === e.sec && o.fecha === e.fecha).length > 1 && !dup.some(d => d.sec === e.sec && d.fecha === e.fecha)) dup.push(e); });
+  const celda = es => !es.length ? `<td style="${td}background:#fff;color:#94a3b8;text-align:center">-</td>` : `<td style="${td}line-height:1.35">${es.map(e => { const g = e.sec === 'Grupo', k = g ? CAL_GRUPO_COL : calTipoCol(e.tipo), bor = !g && e.estado === 'borrador', ed = g && calEsAdmin();
+    return `<div data-cal-ev="${esc(e.sec)}"${ed ? ` data-cal-grupo="${esc(e.id)}" title="Toca para editar"` : ''} style="background:${k.bg};color:${k.c};border:1px ${bor ? 'dashed' : 'solid'} ${k.bd};border-radius:5px;padding:3px 6px;margin:2px 0;${bor ? 'opacity:.5;' : ''}${ed ? 'cursor:pointer;' : ''}"><b>${esc(e.hora || '')}${e.hora ? ' · ' : ''}${esc(g ? e.titulo : e.tipo)}</b>${e.lugar ? ' · ' + esc(e.lugar) : ''}${e.eje ? `<br><small>Eje: ${esc(e.eje)}</small>` : ''}${g && e.notas ? `<br><small>${esc(e.notas)}</small>` : ''}${bor ? ' <small>(borrador)</small>' : ''}${!g && es.length > 1 ? ' <b style="color:#b45309">⚠ repetido</b>' : ''}</div>`; }).join('')}</td>`;
+  return `${dup.length ? `<div class="hint" style="background:#fef3c7;color:#92400e;margin-bottom:8px">⚠ <b>Programas repetidos el mismo día:</b> ${dup.map(e => `${esc(e.sec)} (${esc(sesFechaTxt(e.fecha))})`).join(' · ')}. Revisa si uno sobra.</div>` : ''}
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;max-height:75vh"><table style="width:100%;border-collapse:collapse;text-align:left;min-width:${300 + cols.length * 170}px">
+      <thead style="position:sticky;top:0;z-index:2"><tr><th style="${CAL_TH}background:#f8fafc;text-align:center;width:70px">Mes</th><th style="${CAL_TH}background:#f8fafc;text-align:center;width:85px">Día</th><th style="${CAL_TH}background:#f8fafc;text-align:center;width:45px">FEC</th>
+        ${cols.map(x => `<th style="${CAL_TH}background:${calMeta(x).color};color:${x === 'Manada' ? '#422006' : '#fff'};min-width:160px">${esc(calMeta(x).nombre || x)}</th>`).join('')}</tr></thead><tbody>
+      ${fechas.map((f, i) => { const camp = cols.filter(x => x !== 'Grupo' && evs.some(e => e.sec === x && e.fecha === f && (e.tipo === 'Campamento' || e.tipo === 'Salida'))).length >= 2;
+        return `<tr style="background:${camp ? '#fffbeb' : i % 2 ? '#fcfcfd' : '#fff'}"><td style="${td}font-weight:700;text-align:center;background:#f8fafc">${esc(MESES_LARGO[Number(f.slice(5, 7)) - 1].toUpperCase())}</td><td style="${td}text-align:center">${esc(calDiaTxt(f))}</td><td style="${td}font-size:13px;font-weight:800;color:var(--p);text-align:center;background:#f1f5f9">${Number(f.slice(8, 10))}</td>
+        ${cols.map(x => celda(evs.filter(e => e.sec === x && e.fecha === f))).join('')}</tr>`; }).join('')}
+      </tbody></table></div></div>`;
+}
+// Dibuja controles y tabla dentro de 'el'; los botones redibujan y el buscador solo cambia la tabla
+function calPintar(el, eventos, scouter, aviso) {
+  calInicia(eventos);
+  el.innerHTML = `${aviso || ''}${calControlesHtml(eventos, scouter)}<div id="cal-tabla">${calTablaHtml(eventos, scouter)}</div>`;
+  const re = () => calPintar(el, eventos, scouter, aviso), on = (sel, fn) => el.querySelectorAll(sel).forEach(b => { b.onclick = () => fn(b); });
+  const q = $('#calSearchInput'); if (q) q.oninput = e => { S.calQ = e.target.value; $('#cal-tabla').innerHTML = calTablaHtml(eventos, scouter); };
+  on('[data-cal-mes]', b => { const m = Number(b.dataset.calMes), i = S.calMeses.indexOf(m); if (i > -1) S.calMeses.splice(i, 1); else { S.calMeses.push(m); S.calMeses.sort((x, y) => x - y); } re(); });
+  on('[data-cal-anio]', b => { S.calAnio += Number(b.dataset.calAnio); S.calMeses = null; re(); });
+  on('[data-cal-todo]', () => { S.calMeses = MESES_LARGO.map((_, i) => i + 1); re(); });
+  on('[data-cal-nada]', () => { S.calMeses = []; re(); });
+  el.querySelectorAll('[data-cal-sec]').forEach(c => { c.onchange = () => { S.calSecs[c.dataset.calSec] = c.checked; re(); }; });
+}
+// Alta, edición y baja de una actividad de Scouters y Dirigentes (solo administradores). Se comparte con los scouters de las 4 secciones.
+function calGrupoDialog(ev, hecho) {
+  const SUG = ['Consejo de grupo', 'Junta de scouters Manada', 'Junta de scouters Tropa', 'Junta de scouters Comunidad', 'Junta de scouters Clan', 'Junta de Comité de Grupo', 'Capacitación de scouters'];
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<div class="box"><h3 style="margin-top:0">${ev ? 'Editar' : 'Nueva'} actividad de Scouters y Dirigentes</h3>
+    <p style="margin:0 0 8px;font-size:13px;color:var(--mut)">Se verá en el calendario de todos los scouters de las 4 secciones. Los jóvenes no la ven.</p>
+    <label class="lbl">Actividad</label><input id="cg-t" list="cg-sug" maxlength="80" placeholder="Ej. Consejo de grupo" value="${esc(ev ? ev.titulo : '')}"><datalist id="cg-sug">${SUG.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label class="lbl">Fecha</label><input type="date" id="cg-f" value="${esc(ev ? ev.fecha : '')}">
+    <label class="lbl">Hora de inicio</label><input type="time" id="cg-h" value="${esc(ev ? ev.hora : '')}">
+    <label class="lbl">Lugar</label><input id="cg-l" maxlength="80" value="${esc(ev ? ev.lugar : '')}">
+    <label class="lbl">Notas (opcional)</label><input id="cg-n" maxlength="200" value="${esc(ev ? ev.notas : '')}">
+    <div class="acts">${ev ? '<button class="btn sec" id="cg-del" style="color:#b91c1c">Eliminar</button>' : ''}<button class="btn sec" id="cg-x">Cancelar</button><button class="btn" id="cg-ok">Guardar</button></div></div>`;
+  document.body.appendChild(m);
+  const fin = async (op, rec, f) => {
+    const b = $('#cg-ok', m); if (b) b.disabled = true;
+    try {
+      const r = await API.grupoEvento(op, rec);
+      m.remove(); if (f) S.calForzar = { y: Number(f.slice(0, 4)), m: Number(f.slice(5, 7)) };
+      toast(r.fallas.length ? `Guardada, pero no se pudo en: ${r.fallas.join(', ')}. Vuelve a guardarla.` : (op === 'del' ? 'Actividad eliminada ✓' : 'Actividad guardada ✓'), r.fallas.length ? 5000 : 2500);
+      hecho();
+    } catch (e) { toast(e.message, 4000); if (b) b.disabled = false; }
+  };
+  $('#cg-x', m).onclick = () => m.remove();
+  $('#cg-ok', m).onclick = () => {
+    const titulo = $('#cg-t', m).value.trim(), fecha = $('#cg-f', m).value;
+    if (!titulo) return toast('Escribe el nombre de la actividad');
+    if (!fecha) return toast('Elige la fecha');
+    fin('put', { id: ev ? ev.id : 'evt_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'evento', data: { titulo, fecha, hora: $('#cg-h', m).value, lugar: $('#cg-l', m).value.trim(), notas: $('#cg-n', m).value.trim() } }, fecha);
+  };
+  const d = $('#cg-del', m); if (d) d.onclick = () => { if (confirm('¿Eliminar esta actividad del calendario de todos los scouters?')) fin('del', { id: ev.id, data: {} }, null); };
+}
+async function viewCalendario() {
   setHeader(); app().className = 'wide';
-  const data = (window.CONFIG && window.CONFIG.CALENDAR_DATA) || [];
-  const currentMonth = S.calMonth || 'Todos';
-  const currentSec = S.calSec || 'Todas';
-  const query = (S.calQuery || '').toLowerCase().trim();
-
-  const meses = ['Todos', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-  const secciones = [
-    { id: 'Todas', label: 'Todas' },
-    { id: 'Manada', label: '🐺 Manada' },
-    { id: 'Tropa', label: '⚜️ Tropa' },
-    { id: 'Comunidad', label: '🧭 Comunidad' },
-    { id: 'Clan', label: '🏕️ Clan' },
-    { id: 'Dirigentes', label: 'Dirigentes' }
-  ];
-
-  const filtered = data.filter(ev => {
-    if (currentMonth !== 'Todos' && ev.mes !== currentMonth) return false;
-    if (currentSec !== 'Todas') {
-      const k = currentSec.toLowerCase();
-      if (!ev[k] || !String(ev[k]).trim()) return false;
-    }
-    if (query) {
-      const rowTxt = `${ev.mes} ${ev.dia} ${ev.fecha} ${ev.manada || ''} ${ev.tropa || ''} ${ev.comunidad || ''} ${ev.clan || ''} ${ev.dirigentes || ''} ${ev.obs || ''}`.toLowerCase();
-      if (!rowTxt.includes(query)) return false;
-    }
-    return true;
-  });
-
-  app().innerHTML = `
-    ${scouterTabBar('calendario')}
+  const f = S.calForzar; S.calForzar = null;   // tras guardar una actividad de Scouters y Dirigentes se abre su mes
+  if (f) { S.calAnio = f.y; if (Array.isArray(S.calMeses) && !S.calMeses.includes(f.m)) S.calMeses.push(f.m); } else { S.calAnio = null; S.calMeses = null; }
+  app().innerHTML = `${scouterTabBar('calendario')}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-      <div>
-        <h2 style="margin:0">Calendario Oficial de Actividades</h2>
-        <small style="color:var(--mut)">Plan general y salidas del Grupo 2 Paricutín</small>
-      </div>
-      <div style="display:flex;gap:6px">
-        <button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button>
-      </div>
-    </div>
-
-    <!-- Buscador y Filtros -->
-    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
-      <input type="text" id="calSearchInput" placeholder="🔍 Buscar actividad, campamento o lugar..." value="${esc(S.calQuery || '')}" style="flex:1;min-width:220px;padding:8px 12px;font-size:14px;border:1px solid var(--bd);border-radius:8px">
-    </div>
-
-    <!-- Filtro de Meses -->
-    <div style="display:flex;gap:5px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px;-webkit-overflow-scrolling:touch">
-      ${meses.map(m => `
-        <button class="btn ${currentMonth === m ? '' : 'sec'}" data-cal-month="${m}" style="padding:4px 10px;font-size:12px;border-radius:14px;white-space:nowrap">
-          ${m}
-        </button>
-      `).join('')}
-    </div>
-
-    <!-- Filtro de Sección -->
-    <div style="display:flex;gap:5px;overflow-x:auto;padding-bottom:8px;margin-bottom:14px;-webkit-overflow-scrolling:touch">
-      ${secciones.map(sec => `
-        <button class="btn ${currentSec === sec.id ? '' : 'sec'}" data-cal-sec="${sec.id}" style="padding:4px 10px;font-size:12px;border-radius:14px;white-space:nowrap">
-          ${sec.label}
-        </button>
-      `).join('')}
-    </div>
-
-    <!-- Lista de Eventos -->
-    <div style="display:flex;flex-direction:column;gap:10px" id="calEventsList">
-      ${filtered.length ? filtered.map(ev => {
-        // Checar si hay campamentos o salidas coincidentes
-        const secActs = [ev.manada, ev.tropa, ev.comunidad, ev.clan].filter(Boolean);
-        const campCount = secActs.filter(a => {
-          const l = a.toLowerCase();
-          return l.includes('campamento') || l.includes('excursión') || l.includes('salida') || l.includes('paseo') || l.includes('tiamba') || l.includes('patzingo');
-        }).length;
-        const isCampCoincidence = campCount >= 2;
-
-        return `
-          <div class="panel" style="margin:0;padding:12px 14px;border-left:5px solid ${isCampCoincidence ? '#f59e0b' : 'var(--p)'};background:${isCampCoincidence ? '#fffbeb' : '#fff'}">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-              <div style="display:flex;align-items:center;gap:8px">
-                <span style="background:var(--p);color:#fff;font-weight:700;font-size:13px;padding:3px 8px;border-radius:6px">
-                  ${esc(ev.mes)} ${esc(ev.fecha)}
-                </span>
-                <b style="font-size:14px;color:var(--tx)">${esc(ev.dia)}</b>
-                ${isCampCoincidence ? `<span style="background:#fef3c7;border:1px solid #fde68a;color:#92400e;font-size:11px;font-weight:700;padding:2px 6px;border-radius:6px">⛺ Salida Múltiple</span>` : ''}
-              </div>
-              ${ev.obs ? `<span style="font-size:12px;color:#b45309;font-weight:600">📌 ${esc(ev.obs)}</span>` : ''}
-            </div>
-
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
-              ${ev.manada ? `
-                <div style="background:#fff7ed;padding:6px 10px;border-radius:6px;border:1px solid #ffedd5">
-                  <div style="font-size:11px;font-weight:700;color:#c2410c">🐺 MANADA</div>
-                  <div style="font-size:13px;color:#431407">${esc(ev.manada)}</div>
-                </div>` : ''}
-
-              ${ev.tropa ? `
-                <div style="background:#f0fdf4;padding:6px 10px;border-radius:6px;border:1px solid #dcfce7">
-                  <div style="font-size:11px;font-weight:700;color:#15803d">⚜️ TROPA</div>
-                  <div style="font-size:13px;color:#14532d">${esc(ev.tropa)}</div>
-                </div>` : ''}
-
-              ${ev.comunidad ? `
-                <div style="background:#eff6ff;padding:6px 10px;border-radius:6px;border:1px solid #dbeafe">
-                  <div style="font-size:11px;font-weight:700;color:#1d4ed8">🧭 COMUNIDAD</div>
-                  <div style="font-size:13px;color:#1e3a8a">${esc(ev.comunidad)}</div>
-                </div>` : ''}
-
-              ${ev.clan ? `
-                <div style="background:#fef2f2;padding:6px 10px;border-radius:6px;border:1px solid #fee2e2">
-                  <div style="font-size:11px;font-weight:700;color:#b91c1c">🏕️ CLAN</div>
-                  <div style="font-size:13px;color:#7f1d1d">${esc(ev.clan)}</div>
-                </div>` : ''}
-
-              ${ev.dirigentes ? `
-                <div style="background:#f5f3ff;padding:6px 10px;border-radius:6px;border:1px solid #ede9fe;grid-column:1/-1">
-                  <div style="font-size:11px;font-weight:700;color:#6d28d9">👔 CONSEJO / DIRIGENTES</div>
-                  <div style="font-size:13px;color:#4c1d95">${esc(ev.dirigentes)}</div>
-                </div>` : ''}
-            </div>
-          </div>
-        `;
-      }).join('') : '<div class="panel" style="text-align:center;color:var(--mut);padding:24px">No hay actividades que coincidan con los filtros seleccionados.</div>'}
-    </div>
-  `;
-
+      <div><h2 style="margin:0">Calendario de actividades</h2><small style="color:var(--mut)">Se llena solo con los programas de cada sección: fecha, hora de inicio, tipo, lugar y eje temático.</small></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${calEsAdmin() ? '<button class="btn" id="btnGrupoEv" style="padding:7px 12px;font-size:13px">➕ Actividad de Scouters y Dirigentes</button>' : ''}<button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button></div></div>
+    <div id="cal-main"><p class="empty">Cargando el calendario…</p></div>`;
   bindTabBarEvents();
-
-  const search = $('#calSearchInput');
-  if (search) {
-    search.oninput = e => {
-      S.calQuery = e.target.value;
-      viewCalendario();
-    };
-  }
-
-  document.querySelectorAll('[data-cal-month]').forEach(btn => {
-    btn.onclick = () => {
-      S.calMonth = btn.dataset.calMonth;
-      viewCalendario();
-    };
-  });
-
-  document.querySelectorAll('[data-cal-sec]').forEach(btn => {
-    btn.onclick = () => {
-      S.calSec = btn.dataset.calSec;
-      viewCalendario();
-    };
-  });
-
-  const btnExp = $('#btnExportCal');
-  if (btnExp) {
-    btnExp.onclick = () => window.print();
-  }
+  $('#btnExportCal').onclick = () => window.print();
+  const nb = $('#btnGrupoEv'); if (nb) nb.onclick = () => calGrupoDialog(null, viewCalendario);
+  let r;
+  try { r = await API.calPublico(); } catch (e) { const el = $('#cal-main'); if (el) el.innerHTML = `<p class="empty">No se pudo cargar el calendario: ${esc(e.message)}</p>`; return; }
+  const el = $('#cal-main'); if (!el) return;
+  const evs = r.eventos.filter(e => e.fecha);
+  el.onclick = ev => { const g = ev.target.closest('[data-cal-grupo]'); if (g && calEsAdmin()) calGrupoDialog(evs.find(x => x.id === g.dataset.calGrupo), viewCalendario); };
+  calPintar(el, evs, true, r.fallas && r.fallas.length ? `<div class="hint" style="background:#fee2e2;color:#991b1b;margin-bottom:8px">⚠ No se pudo leer el calendario de: <b>${esc(r.fallas.join(', '))}</b>. Se muestran las demás secciones.</div>` : '');
 }
 
 // 2. PROGRAMA SEMANAL
-function viewProgramaSemanal() {
-  setHeader(); app().className = 'wide';
-  const u = me();
-  const isGlobal = u && (u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com');
-  const mySec = (u && u.asignados && u.asignados[0] !== '*' && u.asignados[0]) || (u && u.seccion) || 'Manada';
-  const currentSec = S.progSec || mySec;
-
-  const defaultBlocks = [
-    { hora: '16:00 - 16:15', act: 'Ceremonia de Inauguración / Honores a la Bandera / Oración Scout', resp: 'Scouter de turno', obj: 'Mística, disciplina y encuadre sabatino' },
-    { hora: '16:15 - 16:45', act: 'Juego Rompehielos / Dinámica de Integración y Energía', resp: 'Animación', obj: 'Activación física y trabajo en equipo' },
-    { hora: '16:45 - 17:30', act: 'Actividad Técnica Scout / Especialidades / Sendero de Progresión', resp: 'Scouters y Guías', obj: 'Desarrollo de competencias y adelanto personal' },
-    { hora: '17:30 - 18:00', act: 'Consejo de Roca / Consejo de Patrulla / Nivel / Asamblea', resp: 'Seiseneros / Guías', obj: 'Evaluación de patrulla y toma de acuerdos' },
-    { hora: '18:00 - 18:45', act: 'Gran Juego de Aplicación o Dinámica Grupal de Sección', resp: 'Jefatura de Sección', obj: 'Aplicación práctica de lo aprendido y diversión' },
-    { hora: '18:45 - 19:00', act: 'Ceremonia de Clausura, Entrega de Insignias y Avisos', resp: 'Jefe de Sección', obj: 'Cierre formativo, mística y retroalimentación' }
-  ];
-
-  app().innerHTML = `
-    ${scouterTabBar('programa')}
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-      <div>
-        <h2 style="margin:0">Programa Semanal Sabatino</h2>
-        <small style="color:var(--mut)">Cronograma y planeación de reunión semanal para ${esc(currentSec)}</small>
-      </div>
-      <div style="display:flex;gap:6px">
-        <button class="btn sec" id="btnPrintProg" style="padding:7px 12px;font-size:13px">🖨️ Imprimir</button>
-      </div>
-    </div>
-
-    <div class="panel" style="margin-bottom:14px">
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
-        <div>
-          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Sección</label>
-          <select id="progSecSelect" style="width:100%;padding:7px;border:1px solid var(--bd);border-radius:6px">
-            <option value="Manada"${currentSec === 'Manada' ? ' selected' : ''}>🐺 Manada</option>
-            <option value="Tropa"${currentSec === 'Tropa' ? ' selected' : ''}>⚜️ Tropa</option>
-            <option value="Comunidad"${currentSec === 'Comunidad' ? ' selected' : ''}>🧭 Comunidad</option>
-            <option value="Clan"${currentSec === 'Clan' ? ' selected' : ''}>🏕️ Clan</option>
-          </select>
-        </div>
-        <div>
-          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Fecha de la Reunión</label>
-          <input type="date" id="progFecha" value="${new Date().toISOString().split('T')[0]}" style="width:100%;padding:6px;border:1px solid var(--bd);border-radius:6px">
-        </div>
-        <div>
-          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Lugar</label>
-          <input type="text" id="progLugar" value="Parque Nacional / Local Scout" style="width:100%;padding:6px;border:1px solid var(--bd);border-radius:6px">
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h3 style="margin-top:0;font-size:15px">Bloques de la Reunión</h3>
-      <div style="display:flex;flex-direction:column;gap:10px">
-        ${defaultBlocks.map((b, i) => `
-          <div style="display:flex;gap:10px;padding:10px;background:var(--bg);border-radius:8px;border:1px solid var(--bd);align-items:flex-start;flex-wrap:wrap">
-            <div style="min-width:100px;font-weight:700;color:var(--p);font-size:13px">${b.hora}</div>
-            <div style="flex:1;min-width:200px">
-              <div style="font-weight:600;font-size:14px;margin-bottom:2px">${esc(b.act)}</div>
-              <div style="font-size:12px;color:var(--mut)"><b>Objetivo:</b> ${esc(b.obj)}</div>
-            </div>
-            <div style="min-width:120px;font-size:12px;background:#fff;padding:4px 8px;border-radius:6px;border:1px solid var(--bd)">
-              <b>Resp:</b> ${esc(b.resp)}
-            </div>
-          </div>
-        `).join('')}
-      </div>
-    </div>
-  `;
-
-  bindTabBarEvents();
-
-  const secSelect = $('#progSecSelect');
-  if (secSelect) {
-    secSelect.onchange = e => {
-      S.progSec = e.target.value;
-      viewProgramaSemanal();
-    };
-  }
-
-  const btnP = $('#btnPrintProg');
-  if (btnP) btnP.onclick = () => window.print();
-}
-
 // 3. CICLOS DE PROGRAMA CONSOLIDADOS (ADMINISTRADOR)
 function viewCiclosConsolidados() {
   setHeader(); app().className = 'wide';
   const u = me();
   
   const sections = [
-    { name: 'Manada', label: '🐺 Manada de Gualas', color: '#ea580c', enf: 'Cuidado del Entorno y Manada Limpia', dur: 'Mayo - Agosto 2026', totalAct: 14, outAct: 3 },
-    { name: 'Tropa', label: '⚜️ Tropa de San Patricio', color: '#16a34a', enf: 'Técnica de Campismo y Autonomía de Patrullas', dur: 'Mayo - Agosto 2026', totalAct: 16, outAct: 4 },
-    { name: 'Comunidad', label: '🧭 Comunidad de Caminantes', color: '#2563eb', enf: 'Proyectos de Servicio Comunitario y Senderos de Vida', dur: 'Mayo - Agosto 2026', totalAct: 15, outAct: 5 },
-    { name: 'Clan', label: '🏕️ Clan de Rovers', color: '#dc2626', enf: 'Liderazgo, Servicio Grupal y Horquilla Rover', dur: 'Mayo - Agosto 2026', totalAct: 12, outAct: 4 }
+    { name: 'Manada', label: '🐺 Manada Roca de la Paz', color: '#f6c418', enf: 'Cuidado del Entorno, Integración y Adelanto de Sección', dur: 'Mayo - Agosto 2026', totalAct: 14, outAct: 3 },
+    { name: 'Tropa', label: '⚜️ Tropa Leones', color: '#17833c', enf: 'Técnica de Campismo, Sistema de Patrullas y Progresión', dur: 'Mayo - Agosto 2026', totalAct: 16, outAct: 4 },
+    { name: 'Comunidad', label: '🧭 Comunidad Tanapeni Jurendan', color: '#1f5a95', enf: 'Proyectos de Servicio Comunitario y Senderos de Vida', dur: 'Mayo - Agosto 2026', totalAct: 15, outAct: 5 },
+    { name: 'Clan', label: '🏕️ Clan Barón de Humbolt', color: '#de211f', enf: 'Liderazgo Rover, Horquilla y Proyectos de Servicio', dur: 'Mayo - Agosto 2026', totalAct: 12, outAct: 4 }
   ];
 
   app().innerHTML = `
@@ -1139,111 +1207,1057 @@ function viewCiclosConsolidados() {
   bindTabBarEvents();
 }
 
-// 4. INFORMES MENSUALES
-function viewInformesMensuales() {
+// 4. INFORMES MENSUALES: js/informe.js
+// ---------------- CONSOLIDACIÓN DE CICLOS (scouter) ----------------
+// Reúne los planes de ciclo de los integrantes de la sección en un listado agregado (lo más votado primero, sin copias repetidas)
+// para que el scouter arme el ciclo final. El ciclo final propuesto se guarda en el Drive de la sección (API.secGet/secPut, Fase 1) y se puede
+// "Enviar a la Mesa de integración" (estado de sección: Borrador -> Enviado). El ciclo oficial con versiones es la Fase 2.
+const normTxt = s => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+// Identifica esta pestaña para el bloqueo de edición (dos pestañas del mismo scouter también se bloquean entre sí)
+const CID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const consFinal = () => (S.cons && S.cons.fin ? [...S.cons.fin] : []);
+const consGuardar = (sec, a) => { const c = S.cons; c.fin = a; clearTimeout(c.t); c.t = setTimeout(() => { c.t = null; consPersist(); }, 500); };
+const consTop = m => [...m.entries()].map(([k, o]) => ({ k, ...o })).sort((a, b) => b.v - a.v || String(a.nombre).localeCompare(String(b.nombre)));
+
+const consFecha = ms => new Date(ms).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function consEstadoHtml(c) {
+  const d = c.doc;
+  if (c.saving) return 'Guardando…';
+  if (c.err) return `<span style="color:#b91c1c">⚠ ${esc(c.err)}</span>`;
+  if (!d) return 'Aún no se ha guardado en el Drive de la sección.';
+  if (d.status === 'sent') {
+    const rv = d.review || { req: [], votos: {} }, ya = rv.req.filter(q => rv.votos[q.email]).map(q => q.nombre), faltan = rv.req.filter(q => !rv.votos[q.email]).map(q => q.nombre);
+    return `<b style="color:#92400e">📨 En revisión de la Mesa de integración</b> · enviado el ${consFecha(d.sentAt)} por ${esc(d.sentBy || d.by)}.${ya.length ? ` <b style="color:#166534">Ya aprobaron: ${esc(ya.join(', '))}.</b>` : ''} Aprobaciones: <b>${1 + ya.length} de ${rv.need || rv.req.length + 1}</b> necesarias${rv.n > 2 ? ` (mayoría de ${rv.n} scouters)` : ''}. Pueden aprobar: <b>${esc(faltan.join(', ') || '—')}</b>.`;
+  }
+  if (d.status === 'approved') return `<b style="color:#166534">✅ Aprobado: es la versión ${d.version} del ciclo oficial</b> (${consFecha(d.approvedAt)}). Para cambiarlo, crea la versión ${d.version + 1}.`;
+  return `Borrador guardado en el Drive de la sección${d.version ? ` (será la versión ${d.version + 1})` : ''} · ${consFecha(d.updated)} por ${esc(d.by)}`;
+}
+// Lista (solo lectura) de un ciclo final guardado: eje, actividades o caminos, especialidades y aventura
+function cicloFinalLista(sec, fin) {
+  const C = CATALOGO[sec], PR = PLAN_REGLA[sec], ej = id => C.ejes.find(e => e.id === id) || {};
+  const eje = fin.find(x => x.t === 'eje'), its = fin.filter(x => x.t === 'item'), esp = fin.filter(x => x.t === 'esp'), adv = fin.find(x => x.t === 'adv');
+  const li = x => `<li>${x.e ? `<b style="color:${ej(x.e).color}">${esc(ej(x.e).simbolo || '')}</b> ` : ''}${esc(x.l)}${x.d && PR.unidad !== 'act' ? ` <small style="color:var(--mut)">— ${esc(x.d)}</small>` : ''}</li>`;
+  return `<div style="margin-top:6px;font-size:14px">
+    ${eje ? `<div><b>Eje de énfasis:</b> ${esc(ej(eje.k).simbolo || '')} ${esc(eje.l)}</div>` : ''}
+    ${its.length ? `<div style="margin-top:4px"><b>${PR.unidad === 'act' ? 'Actividades' : 'Caminos'} (${its.length}):</b><ol style="margin:2px 0 0 18px;padding:0">${its.map(li).join('')}</ol></div>` : ''}
+    ${esp.length ? `<div style="margin-top:4px"><b>Especialidades:</b> ${esc(esp.map(x => x.l).join(' · '))}</div>` : ''}
+    ${adv ? `<div style="margin-top:4px"><b>Aventura en la naturaleza:</b> ${esc(adv.l)}</div>` : ''}</div>`;
+}
+// Un ciclo oficial (última versión aprobada) de una sección con su periodo; conHistoria muestra también las anteriores (scouters y administradores)
+const ofPer = of => { const vs = (of && of.data && of.data.versiones) || []; return (vs.length && vs[vs.length - 1].periodo) || (of && of.data && of.data.periodo) || null; };
+function cicloOficialHtml(sec, of, conHistoria, conId, compacto) {
+  const vs = (of && of.data && of.data.versiones) || []; if (!vs.length) return '';
+  const C = CATALOGO[sec], L = vs[vs.length - 1], per = ofPer(of);
+  const hist = conHistoria && vs.length > 1 ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px">Versiones anteriores (${vs.length - 1})</summary>${vs.slice(0, -1).reverse().map(v =>
+    `<details style="margin:6px 0 0 12px"><summary style="cursor:pointer;font-size:13px">Versión ${v.v} · ${consFecha(v.at)}</summary>${cicloFinalLista(sec, v.final)}<small style="color:var(--mut)">Aprobaron: ${esc((v.aprobo || []).join(', '))}</small></details>`).join('')}</details>` : '';
+  if (compacto) return `<details class="panel ciclo-oficial"${conId ? ' id="ciclo-oficial"' : ''} style="border-top:3px solid ${C.color};padding:8px 14px;margin:6px 0"><summary style="cursor:pointer;font-size:14px;list-style-position:inside">📌 <b>Ciclo oficial${per ? ` · ${esc(periodoTxt(per.ini, per.fin))}` : ''}</b> · versión ${L.v} <small style="color:var(--mut)">· aprobado el ${consFecha(L.at)} · toca para ver</small></summary>
+    ${cicloFinalLista(sec, L.final || [])}</details>`;
+  return `<div class="panel ciclo-oficial"${conId ? ' id="ciclo-oficial"' : ''} style="border-top:5px solid ${C.color}"><h3 style="margin:0">📌 Ciclo oficial de ${esc(sec)}${per ? ` · ${esc(periodoTxt(per.ini, per.fin))}` : ''} · versión ${L.v}</h3>
+    <small style="color:var(--mut)">Aprobado el ${consFecha(L.at)}${conHistoria ? ` · enviado por ${esc(L.envio)}${(L.aprobo || []).length > 1 ? ' · aprobaron: ' + esc(L.aprobo.slice(1).join(', ')) : ''}` : ''}</small>
+    ${cicloFinalLista(sec, L.final || [])}${hist}</div>`;
+}
+// El joven ve los ciclos oficiales vigentes y los próximos (los que ya terminaron no se muestran, salvo que sea el único)
+function cicloOficialesJoven(sec, ofs) {
+  const hoy = isoLocal(new Date()).slice(0, 7), ini = o => (ofPer(o) || {}).ini || '';
+  const l = (ofs || []).filter(o => ((o.data || {}).versiones || []).length).sort((a, b) => ini(a).localeCompare(ini(b)));
+  const vig = l.filter(o => !ofPer(o) || ofPer(o).fin >= hoy);
+  return (vig.length ? vig : l.slice(-1)).map((o, i) => cicloOficialHtml(sec, o, false, i === 0, true)).join('');
+}
+// Qué ciclo oficial rige en una fecha (AAAA-MM-DD): el que tiene ese mes en su periodo; si no hay, el más reciente
+function ofVigente(ofs, fecha) {
+  const mes = (fecha || isoLocal(new Date())).slice(0, 7), l = (ofs || []).filter(o => ((o.data || {}).versiones || []).length);
+  return l.find(o => { const p = ofPer(o); return p && p.ini <= mes && mes <= p.fin; })
+    || [...l].sort((a, b) => ((ofPer(b) || {}).ini || '').localeCompare((ofPer(a) || {}).ini || ''))[0] || null;
+}
+const consEstado = () => { const el = $('#cons-estado'); if (el && S.cons) el.innerHTML = consEstadoHtml(S.cons); };
+// Guarda el ciclo final en el Drive de la sección. status 'sent' = enviar a la Mesa, 'draft' = retirar el envío o crear una versión nueva; sin status conserva el actual.
+// Si otro scouter lo cambió antes (conflict) se carga su versión y no se pisa nada.
+async function consPersist(status) {
+  const c = S.cons; if (!c) return false;
+  if (c.t) { clearTimeout(c.t); c.t = null; }
+  while (c.saving) await new Promise(r => setTimeout(r, 80));
+  const antes = c.doc && c.doc.status; c.saving = true; consEstado();
+  let ok = false;
+  try {
+    const rec = { id: c.id, type: 'cicloSeccion', status: status || antes || 'draft', data: { final: c.fin, periodo: c.periodo || null }, baseUpdated: c.doc ? c.doc.updated : 0 };
+    const j = await API.secPut(c.sec, rec, CID);
+    if (j.locked) { c.bloq = { by: j.by }; c.hold = false; c.err = ''; toast(`${j.by} está editando el ciclo en este momento: no se guardó tu cambio.`, 5000); }
+    else { c.doc = j.record; c.err = ''; ok = !j.conflict; if (c.doc.status === 'approved') await consOficial(c); }
+    if (j.conflict) { c.fin = (j.record.data && j.record.data.final) || []; toast('Otro scouter cambió este ciclo: se cargó su versión.', 4500); }
+  } catch (e) { c.err = 'No se pudo guardar: ' + e.message; toast(e.message, 5500); }
+  c.saving = false;
+  if (S.cons === c && $('#cons-body')) { if (!ok || (c.doc && c.doc.status) !== antes) drawConsol(); else consEstado(); }
+  return ok;
+}
+// Bloqueo de edición: el primer scouter que entra toma el ciclo; los demás lo ven en solo lectura hasta que se libere (o venza a los 60 s).
+async function consTomar(c) {
+  if (!c.id) { c.bloq = null; c.hold = false; return; }
+  try { const L = await API.secLock(c.sec, c.id, CID); c.bloq = L.held ? { by: L.by, until: L.until } : null; c.hold = !L.held; }
+  catch (e) { c.bloq = null; c.hold = false; c.err = 'No se pudo verificar el bloqueo de edición: ' + e.message; }
+}
+async function consSoltar(c) {
+  clearInterval(c.hb); c.hb = null;
+  if (c.puede && c.hold) { c.hold = false; try { await API.secLock(c.sec, c.id, CID, true); } catch (e) {} }
+}
+const consOfId = id => 'cicloOficial' + String(id || '').slice(12);
+const consPer = r => (r && r.data && r.data.periodo) || null;
+const consSig = l => (l || []).map(x => x.id + ':' + x.updated).join('|');
+async function consOficial(c) { try { const recs = await API.secGet(c.sec); c.ofs = recs.filter(x => x.type === 'cicloOficial'); c.oficial = c.ofs.find(x => x.id === consOfId(c.id)) || null; } catch (e) {} }
+// Trae del Drive los ciclos de la sección y sus ciclos oficiales. soloSiCambia: no pisa lo que el scouter está tocando; devuelve true si algo cambió
+async function consRecargar(c, soloSiCambia) {
+  const recs = await API.secGet(c.sec), lista = recs.filter(x => x.type === 'cicloSeccion'), ofs = recs.filter(x => x.type === 'cicloOficial');
+  if (soloSiCambia && (c.t || c.saving)) return false;
+  const d = c.id ? lista.find(x => x.id === c.id) || null : null, of = c.id ? ofs.find(x => x.id === consOfId(c.id)) || null : null;
+  const cambio = consSig(lista) !== consSig(c.ciclos) || consSig(ofs) !== consSig(c.ofs);
+  if (soloSiCambia && !cambio) return false;
+  c.ciclos = lista; c.ofs = ofs; c.doc = d; c.oficial = of; c.fin = (d && d.data && d.data.final) || []; c.periodo = consPer(d);
+  return cambio;
+}
+// Un scouter de la sección que no envió el ciclo lo aprueba o pide cambios (vuelve a Borrador con su comentario)
+async function consRevisar(vote, comment) {
+  const c = S.cons; if (!c || c.saving || !c.doc) return;
+  c.saving = true; consEstado();
+  try {
+    const j = await API.secReview(c.sec, { id: c.id, vote, comment, baseUpdated: c.doc.updated });
+    c.doc = j.record; c.fin = (c.doc.data && c.doc.data.final) || c.fin; c.err = '';
+    if (j.conflict) toast('El ciclo cambió mientras lo revisabas: se cargó la versión actual.', 4500);
+    else toast(vote === 'approve' ? (c.doc.status === 'approved' ? `Ciclo aprobado: ya es la versión ${c.doc.version} del ciclo oficial ✓` : 'Tu aprobación quedó registrada ✓') : 'Pediste cambios: el ciclo regresó a Borrador con tu comentario', 4500);
+    await consOficial(c);
+  } catch (e) { toast(e.message, 5000); }
+  c.saving = false; if (S.cons === c) drawConsol();
+}
+// Cada 20 s: renueva el bloqueo si es tuyo; si estás en espera, intenta tomarlo; y muestra lo que otro scouter haya guardado, enviado o aprobado
+async function consLatido(c) {
+  const sigue = () => S.cons === c && !!$('#cons-body');
+  if (!sigue()) return consSoltar(c);
+  if (c.saving || c.t) return;
+  const estabaBloq = !!c.bloq, quien = c.bloq && c.bloq.by;
+  await consTomar(c);
+  if (!sigue()) return consSoltar(c);
+  let cambio = false; try { cambio = await consRecargar(c, true); } catch (e) {}
+  if (!sigue()) return;
+  if (estabaBloq && !c.bloq) toast('Ya puedes editar el ciclo ✓', 3500);
+  else if (!estabaBloq && c.bloq) toast(`${c.bloq.by} tomó la edición del ciclo.`, 4500);
+  if (cambio || estabaBloq !== !!c.bloq || (c.bloq && c.bloq.by !== quien)) drawConsol();
+}
+// ¿Qué le falta al ciclo final para poder enviarse?
+function consFaltantes(sec, fin) {
+  const PR = PLAN_REGLA[sec], eje = fin.find(x => x.t === 'eje'), its = fin.filter(x => x.t === 'item'), falta = [];
+  if (!eje) falta.push('el eje de énfasis');
+  const delEje = eje ? its.filter(x => x.e === eje.k).length : 0;
+  if (eje && delEje !== PR.eje) falta.push(`${PR.eje} del eje (hay ${delEje})`);
+  if (its.length - delEje !== PR.otros) falta.push(`${PR.otros} de otros ejes (hay ${its.length - delEje})`);
+  if (fin.filter(x => x.t === 'esp').length < 2) falta.push('al menos 2 especialidades');
+  if (!fin.some(x => x.t === 'adv')) falta.push('una aventura');
+  return falta;
+}
+
+// Cuenta lo que eligió cada integrante: un voto por ciclo. Cuentan los ciclos enviados, validados o copiados por el scouter.
+async function consolidarCiclos(sec, conBorradores, periodo) {
+  const miembros = (await API.scouts()).filter(s => s.email && s.rol !== 'scouter' && s.rol !== 'inactivo' && (s.seccion || '') === sec);
+  const ciclos = [], otroLista = []; let otroPeriodo = 0;
+  for (const m of miembros) {
+    let rs = []; try { rs = await API.scoutRecords(m.email, sec); } catch (e) {}
+    const cand = rs.filter(r => r.type === 'ciclo' && !r.deleted && r.data && r.data.seccion === sec && r.data.plan && (r.data.plan.sel || []).length
+      && (conBorradores || r.status === 'submitted' || r.status === 'approved' || r.copiedFrom));
+    // con periodo elegido: cuentan los ciclos del joven que coinciden con ese periodo y los que no indican periodo
+    const enPer = cand.filter(r => !periodo || !mesNum(r.data.pIni) || !mesNum(r.data.pFin) || periodosTraslapan({ ini: r.data.pIni, fin: r.data.pFin }, periodo));
+    const c = enPer.sort((a, b) => b.updated - a.updated)[0];
+    if (c) ciclos.push({ m, r: c }); else if (cand.length) { otroPeriodo++; const o = cand.sort((a, b) => b.updated - a.updated)[0]; otroLista.push(m.nombre + ' (' + periodoCorto(o.data.pIni, o.data.pFin) + ')'); }
+  }
+  const R = { miembros: miembros.length, ciclos: ciclos.length, otroPeriodo, otroLista, sinPeriodo: ciclos.filter(c => !mesNum(c.r.data.pIni) || !mesNum(c.r.data.pFin)).length, copiados: ciclos.filter(c => c.r.copiedFrom).length,
+    ejes: new Map(), items: new Map(), ideas: new Map(), esp: new Map(), adv: new Map(), ev: new Map() };
+  const voto = (map, k, base, quien) => { let o = map.get(k); if (!o) map.set(k, o = { ...base, v: 0, quien: [] }); o.v++; o.quien.push(quien); };
+  ciclos.forEach(({ m, r }) => {
+    const p = r.data.plan, its = planItems(sec, p), q = m.nombre;
+    if (p.eje) voto(R.ejes, p.eje, {}, q);
+    new Set(p.sel || []).forEach(k => { const it = its.find(i => i.key === k); if (it && !it.custom) voto(R.items, k, { eje: it.eje, n: it.n, nombre: it.nombre, desc: it.desc }, q); });
+    (p.custom || []).forEach(c => voto(R.ideas, c.eje + '|' + c.n + '|' + normTxt(c.nombre), { eje: c.eje, n: c.n, nombre: c.nombre }, q));
+    new Set(p.esp || []).forEach(e => voto(R.esp, e, { nombre: e }, q));
+    if (p.aventura) voto(R.adv, p.aventura, { nombre: p.aventura }, q);
+    if ((p.evento || '').trim()) voto(R.ev, normTxt(p.evento), { nombre: p.evento.trim() }, q);
+  });
+  return R;
+}
+
+// Ciclo de la sección que se abre primero: el que cubre el mes actual; si no, el que está en trabajo (borrador o revisión); si no, el último
+function consElegir(lista) {
+  if (!lista.length) return null;
+  const hoy = isoLocal(new Date()).slice(0, 7), ini = x => (consPer(x) || {}).ini || '';
+  const orden = [...lista].sort((a, b) => ini(b).localeCompare(ini(a)));
+  return (orden.find(x => { const p = consPer(x); return p && p.ini <= hoy && hoy <= p.fin; }) || orden.find(x => x.status !== 'approved') || orden[0]).id;
+}
+async function viewConsolidacion() {
+  if (S.cons) { if (S.cons.t) await consPersist(); await consSoltar(S.cons); }   // no se pierde lo último que se tocó; se libera el bloqueo de edición
   setHeader(); app().className = 'wide';
   const u = me();
-  const isGlobal = u && (u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com');
-  const currentSec = S.infSec || (isGlobal ? 'Todas' : (u.asignados[0] || 'Manada'));
-  const currentMonth = S.infMonth || 'Mayo';
-
-  const scoutsList = S.scouts || [];
-  const activeScouts = scoutsList.filter(s => s.rol !== 'inactivo');
-
-  app().innerHTML = `
-    ${scouterTabBar('informes')}
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-      <div>
-        <h2 style="margin:0">Informes Mensuales de Actividades</h2>
-        <small style="color:var(--mut)">Resumen mensual de reuniones, asistencias y avance de progresión</small>
-      </div>
-      <div style="display:flex;gap:6px">
-        <button class="btn sec" id="btnPrintInf" style="padding:7px 12px;font-size:13px">🖨️ Imprimir informe</button>
-      </div>
-    </div>
-
-    <!-- Selectores de Mes y Sección -->
-    <div class="panel" style="margin-bottom:14px">
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <div style="flex:1;min-width:140px">
-          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Mes del Informe</label>
-          <select id="infMonthSelect" style="width:100%;padding:7px;border:1px solid var(--bd);border-radius:6px">
-            ${['Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'].map(m => `
-              <option value="${m}"${currentMonth === m ? ' selected' : ''}>${m} 2026</option>
-            `).join('')}
-          </select>
-        </div>
-        ${isGlobal ? `
-          <div style="flex:1;min-width:140px">
-            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:3px">Sección</label>
-            <select id="infSecSelect" style="width:100%;padding:7px;border:1px solid var(--bd);border-radius:6px">
-              <option value="Todas"${currentSec === 'Todas' ? ' selected' : ''}>Consolidado Grupal</option>
-              <option value="Manada"${currentSec === 'Manada' ? ' selected' : ''}>🐺 Manada</option>
-              <option value="Tropa"${currentSec === 'Tropa' ? ' selected' : ''}>⚜️ Tropa</option>
-              <option value="Comunidad"${currentSec === 'Comunidad' ? ' selected' : ''}>🧭 Comunidad</option>
-              <option value="Clan"${currentSec === 'Clan' ? ' selected' : ''}>🏕️ Clan</option>
-            </select>
-          </div>
-        ` : ''}
-      </div>
-    </div>
-
-    <!-- Indicadores Clave -->
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:14px">
-      <div class="panel" style="margin:0;text-align:center;padding:12px">
-        <div style="font-size:24px;font-weight:800;color:var(--p)">4</div>
-        <div style="font-size:12px;color:var(--mut);font-weight:600">Reuniones Sabatinas</div>
-      </div>
-      <div class="panel" style="margin:0;text-align:center;padding:12px">
-        <div style="font-size:24px;font-weight:800;color:#15803d">1</div>
-        <div style="font-size:12px;color:var(--mut);font-weight:600">Salidas / Campamentos</div>
-      </div>
-      <div class="panel" style="margin:0;text-align:center;padding:12px">
-        <div style="font-size:24px;font-weight:800;color:#b45309">${activeScouts.length || '35+'}</div>
-        <div style="font-size:12px;color:var(--mut);font-weight:600">Membresía Activa</div>
-      </div>
-      <div class="panel" style="margin:0;text-align:center;padding:12px">
-        <div style="font-size:24px;font-weight:800;color:#0369a1">92%</div>
-        <div style="font-size:12px;color:var(--mut);font-weight:600">Asistencia Promedio</div>
-      </div>
-    </div>
-
-    <!-- Observaciones del Consejo de Sección / Jefatura -->
-    <div class="panel">
-      <h3 style="margin-top:0;font-size:15px">Acuerdos y Observaciones del Consejo</h3>
-      <textarea style="width:100%;height:100px;padding:8px;border:1px solid var(--bd);border-radius:6px;font-family:inherit;font-size:13px" placeholder="Registra aquí los acuerdos de consejo, felicitaciones, entrega de adelantos o incidencias del mes..."></textarea>
-    </div>
-  `;
-
+  const isGlobal = u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com';
+  let secs = Object.keys(CATALOGO);
+  if (!isGlobal) { const mias = secs.filter(s => u.asignados.includes(s)); secs = mias.length ? mias : secs.filter(s => s === u.seccion); }
+  if (!secs.length) secs = Object.keys(CATALOGO);
+  const sec = secs.includes(S.consSec) ? S.consSec : (secs.includes(u.seccion) ? u.seccion : secs[0]);
+  S.consSec = sec;
+  const pills = secs.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${secs.map(s => `<button class="btn ${s === sec ? '' : 'sec'}" data-cons-sec="${s}" style="padding:5px 11px;min-height:0;font-size:12px;border-radius:999px;${s === sec ? `background:${CATALOGO[s].color};border-color:${CATALOGO[s].color};color:#fff;` : ''}">${esc(s)}</button>`).join('')}</div>` : '';
+  app().innerHTML = `${scouterTabBar('consolidacion')}${pills}<div id="cons-body"><p class="empty">Reuniendo los ciclos de ${esc(sec)}…</p></div>`;
   bindTabBarEvents();
+  app().onclick = e => {
+    const s = e.target.closest('[data-cons-sec]'); if (s) { S.consSec = s.dataset.consSec; viewConsolidacion(); }
+  };
+  const conBor = !!S.consBor;
+  let recs = [], errLeer = '';
+  try { recs = await API.secGet(sec); } catch (e) { errLeer = 'No se pudo leer los ciclos guardados de la sección: ' + e.message; }
+  const lista = recs.filter(x => x.type === 'cicloSeccion'), ofs = recs.filter(x => x.type === 'cicloOficial');
+  S.consCid = S.consCid || {};
+  const id = lista.some(x => x.id === S.consCid[sec]) ? S.consCid[sec] : consElegir(lista);
+  S.consCid[sec] = id;
+  const doc = id ? lista.find(x => x.id === id) : null;
+  const R = await consolidarCiclos(sec, conBor, consPer(doc));
+  if (S.consSec !== sec || !$('#cons-body')) return;
+  const c = { sec, R, conBor, id, ciclos: lista, ofs, fin: (doc && doc.data && doc.data.final) || [], doc, oficial: ofs.find(x => x.id === consOfId(id)) || null, periodo: consPer(doc),
+    err: errLeer, saving: false, t: null, puede: API.secEscribe(u, sec), bloq: null, hold: false, hb: null };
+  if (c.puede) await consTomar(c);
+  if (S.consSec !== sec || !$('#cons-body')) { if (c.hold) { c.hold = false; API.secLock(sec, c.id, CID, true).catch(() => {}); } return; }
+  S.cons = c;
+  if (c.puede) c.hb = setInterval(() => consLatido(c), 20000);
+  drawConsol();
+}
+// Avisa si el periodo se traslapa con otro ciclo de la sección (los ciclos no deben traslaparse)
+const consTraslape = (c, per, exceptoId) => (c.ciclos || []).find(x => x.id !== exceptoId && periodosTraslapan(consPer(x), per)) || null;
+const consEstadoIcono = x => x.status === 'approved' ? `✅ v${x.version}` : x.status === 'sent' ? '📨' : '✏️';
+// Crea un ciclo nuevo de la sección con su periodo (queda en Borrador) y lo abre
+async function consCrearCiclo(ini, fin) {
+  const c = S.cons, err = periodoErr(ini, fin);
+  if (err) return toast('Para crear el ciclo: ' + err, 4500);
+  const t = consTraslape(c, { ini, fin }, null);
+  if (t) return toast(`Ese periodo se traslapa con el ciclo ${periodoCorto(consPer(t).ini, consPer(t).fin)}. Los ciclos no deben traslaparse.`, 5500);
+  let id = 'cicloSeccion_' + periodoCid(ini);
+  for (const suf of ['', '-B', '-C', '-D']) { id = 'cicloSeccion_' + periodoCid(ini) + suf; if (!c.ciclos.some(x => x.id === id)) break; }
+  try {
+    const j = await API.secPut(c.sec, { id, type: 'cicloSeccion', status: 'draft', data: { final: [], periodo: { ini, fin } }, baseUpdated: 0 }, CID);
+    if (j.locked) return toast(`${j.by} está editando la sección en este momento.`, 4500);
+    S.consCid[c.sec] = id; toast('Ciclo creado ✓ — arma ahora el ciclo final', 3500); viewConsolidacion();
+  } catch (e) { toast(e.message, 5000); }
+}
+async function consPeriodoCambio() {
+  const c = S.cons; if (!c || !c.id) return;
+  const ini = $('#cons-pini').value, fin = mesMas(ini, 3);
+  const err = periodoErr(ini, fin);
+  if (err) { toast('Periodo: ' + err, 4500); return drawConsol(); }
+  const t = consTraslape(c, { ini, fin }, c.id);
+  if (t) { toast(`Ese periodo se traslapa con el ciclo ${periodoCorto(consPer(t).ini, consPer(t).fin)}. Los ciclos no deben traslaparse.`, 5500); return drawConsol(); }
+  c.periodo = { ini, fin };
+  if (await consPersist()) viewConsolidacion();
+}
+async function consEliminarCiclo() {
+  const c = S.cons; if (!c || !c.doc) return;
+  if (!confirm('¿Eliminar este ciclo en borrador? Se pierde lo que armaste en él.')) return;
+  try {
+    const j = await API.secPut(c.sec, { id: c.id, type: 'cicloSeccion', status: 'draft', data: c.doc.data, baseUpdated: c.doc.updated, deleted: true }, CID);
+    if (j.locked) return toast(`${j.by} está editando el ciclo en este momento.`, 4500);
+    if (j.conflict) return toast('Otro scouter cambió este ciclo: revísalo antes de eliminarlo.', 4500);
+    S.consCid[c.sec] = null; clearInterval(c.hb); S.cons = null; toast('Ciclo eliminado', 2500); viewConsolidacion();
+  } catch (e) { toast(e.message, 5000); }
+}
+// Botones de los ciclos de la sección (uno por periodo) y formulario para crear otro
+function consSelectorHtml(c) {
+  const C = CATALOGO[c.sec], ini = x => (consPer(x) || {}).ini || '9999';
+  const l = [...c.ciclos].sort((a, b) => ini(a).localeCompare(ini(b)));
+  const hoy = isoLocal(new Date()).slice(0, 7), ultimo = l.reduce((m, x) => (consPer(x) && consPer(x).fin > m ? consPer(x).fin : m), '');
+  const sIni = ultimo ? cuatIni(mesMas(ultimo, 1)) : cuatIni(hoy);
+  const pill = x => { const p = consPer(x), on = x.id === c.id;
+    return `<button class="btn ${on ? '' : 'sec'}" data-cons-cid="${esc(x.id)}" style="padding:5px 11px;min-height:0;font-size:12px;border-radius:999px;${on ? `background:${C.color};border-color:${C.color};color:#fff;` : ''}">${p ? esc(periodoCorto(p.ini, p.fin)) : 'Sin periodo'} · ${consEstadoIcono(x)}</button>`; };
+  return `<div class="panel" id="cons-ciclos" style="padding:10px 12px"><b style="font-size:13px">Ciclos de la sección</b>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center">${l.length ? l.map(pill).join('') : '<small style="color:var(--mut)">Aún no hay ciclos. Crea el primero eligiendo su periodo.</small>'}
+      ${c.puede ? '<button class="btn sec" data-cons-nuevo="1" style="padding:5px 11px;min-height:0;font-size:12px;border-radius:999px">＋ Nuevo ciclo</button>' : ''}</div>
+    ${c.puede ? `<div id="cons-nuevo" style="display:${l.length ? 'none' : 'flex'};gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">
+      <div><label class="lbl">Ciclo (4 meses)</label>${cuatSelHtml('cn-ini', sIni, '', '')}</div>
+      <button class="btn" data-cons-crear="1" style="padding:8px 14px;min-height:0;font-size:13px">Crear ciclo</button></div>` : ''}
+    <small style="color:var(--mut);display:block;margin-top:6px">Hay 3 ciclos al año, iguales en todas las secciones: Enero–Abril, Mayo–Agosto y Septiembre–Diciembre. Cada uno tiene su propia aprobación. Los jóvenes ven los ciclos oficiales vigentes y los próximos.</small></div>`;
+}
 
-  const mSel = $('#infMonthSelect');
-  if (mSel) {
-    mSel.onchange = e => {
-      S.infMonth = e.target.value;
-      viewInformesMensuales();
-    };
+// Clics que comparten todas las vistas de la consolidación; devuelve true si lo atendió
+function consNavClick(e, sec) {
+  const s = e.target.closest('[data-cons-sec]'), cid = e.target.closest('[data-cons-cid]'), nuevo = e.target.closest('[data-cons-nuevo]'), crear = e.target.closest('[data-cons-crear]');
+  if (s) { S.consSec = s.dataset.consSec; viewConsolidacion(); return true; }
+  if (cid) { S.consCid[sec] = cid.dataset.consCid; viewConsolidacion(); return true; }
+  if (nuevo) { const f = $('#cons-nuevo'); if (f) f.style.display = f.style.display === 'none' ? 'flex' : 'none'; return true; }
+  if (crear) { const ini = $('#cn-ini').value; consCrearCiclo(ini, mesMas(ini, 3)); return true; }
+  return false;
+}
+function drawConsol() {
+  const { sec, R, conBor } = S.cons, C = CATALOGO[sec], V = C.vocab, PR = PLAN_REGLA[sec], body = $('#cons-body');
+  if (!body) return;
+  if (!S.cons.id) {   // la sección todavía no tiene ningún ciclo
+    body.innerHTML = consSelectorHtml(S.cons) + (S.cons.err ? `<div class="panel"><span style="color:#b91c1c">⚠ ${esc(S.cons.err)}</span></div>` : '')
+      + (S.cons.puede ? '' : '<div class="panel"><p class="empty">👁 Esta sección todavía no tiene ciclos. Los crean sus scouters.</p></div>');
+    app().onclick = e => { consNavClick(e, sec); };
+    return;
   }
+  const fin = consFinal(), N = R.ciclos || 1, d0 = S.cons.doc, st = d0 ? d0.status : 'draft', puede = S.cons.puede, miEmail = me().email;
+  const ro = !puede || (st === 'draft' && !!S.cons.bloq), locked = st !== 'draft' || ro, dsb = locked ? ' disabled' : '';
+  const rv = (d0 && d0.review) || { req: [], votos: {} }, soyEmisor = !!d0 && d0.sentByEmail === miEmail, yaVoto = !!rv.votos[miEmail];
+  const bt = 'padding:6px 12px;min-height:0;font-size:13px';
+  const acciones = !puede ? '' : st === 'draft' ? (ro ? '' : `<button class="btn" data-cons-send="1" style="${bt}"${fin.length ? '' : ' disabled'}>📤 Enviar a la Mesa de integración</button>`)
+    : st === 'sent' ? (soyEmisor ? `<button class="btn sec" data-cons-reopen="1" style="${bt}">↩ Retirar el envío</button>`
+        : yaVoto ? '' : `<button class="btn" data-cons-vote="approve" style="${bt}">✅ Aprobar</button> <button class="btn sec" data-cons-vote="changes" style="${bt}">✍ Pedir cambios</button>`)
+    : `<button class="btn sec" data-cons-reopen="1" style="${bt}">✏️ Crear versión ${(d0.version || 0) + 1}</button>`;
+  const eliminar = puede && st === 'draft' && d0 && !d0.version && !ro ? `<button class="btn sec" data-cons-delc="1" style="${bt};color:#b91c1c;border-color:#b91c1c">🗑 Eliminar ciclo</button>` : '';
+  const ejeOf = id => C.ejes.find(e => e.id === id);
+  const chip = id => { const e = ejeOf(id); return e ? `<span class="badge" style="background:${e.color};color:#fff">${esc(e.simbolo)}</span>` : ''; };
+  const enFin = (t, k) => fin.some(x => x.t === t && x.k === k);
+  const fila = (t, k, l, sub, o, eje) => { const on = enFin(t, k), col = (ejeOf(eje) || C).color;
+    return `<div style="display:flex;gap:10px;align-items:center;border:1px solid var(--bd);border-radius:10px;padding:8px 10px;margin:6px 0;background:#fff">
+      <div style="flex:1;min-width:0"><div>${eje ? chip(eje) + ' ' : ''}<b>${esc(l)}</b></div>${sub ? `<div style="font-size:12px;color:var(--mut)">${esc(sub)}</div>` : ''}
+        <div style="height:6px;background:#eef0f3;border-radius:3px;margin-top:5px"><div style="height:6px;border-radius:3px;background:${col};width:${Math.round(o.v / N * 100)}%"></div></div></div>
+      <div style="text-align:center;min-width:52px" title="${esc(o.quien.join(', '))}"><b style="font-size:18px">${o.v}</b><div style="font-size:11px;color:var(--mut)">voto${o.v === 1 ? '' : 's'}</div></div>
+      <button class="btn ${on ? '' : 'sec'}" data-cons-add="${t}" data-k="${esc(k)}" data-l="${esc(l)}" data-d="${esc(sub || '')}" data-e="${eje || ''}"${dsb} style="padding:6px 10px;min-height:0;font-size:12px;white-space:nowrap">${on ? '✓ En el final' : '＋ Al final'}</button></div>`; };
+  const vacio = '<p class="empty">Sin elecciones todavía.</p>';
+  const bar = (txt, ok) => `<span style="display:inline-block;margin:2px 6px 2px 0;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${ok ? '#dcfce7' : '#f1f5f9'};color:${ok ? '#166534' : '#475569'}">${ok ? '✓ ' : ''}${esc(txt)}</span>`;
 
-  const sSel = $('#infSecSelect');
-  if (sSel) {
-    sSel.onchange = e => {
-      S.infSec = e.target.value;
-      viewInformesMensuales();
-    };
+  // ---- periodo del ciclo (lo fija el scouter; los ciclos de la sección no se traslapan) ----
+  const per = S.cons.periodo || {}, perErr = periodoErr(per.ini, per.fin), perDis = locked ? ' disabled' : '';
+  const periodoHtml = `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+    <div><label class="lbl">Ciclo (4 meses)</label>${cuatSelHtml('cons-pini', per.ini || '', '', perDis)}</div>
+    <div style="font-size:13px;padding-bottom:8px">${perErr ? '<b style="color:#b91c1c">⚠ Falta el periodo: sin él no se puede enviar</b>' : `<b>${esc(periodoTxt(per.ini, per.fin))}</b> · ${periodoMeses(per.ini, per.fin)} ${periodoMeses(per.ini, per.fin) === 1 ? 'mes' : 'meses'}`}</div></div>`;
+  // ---- ciclo final propuesto ----
+  const fEje = fin.find(x => x.t === 'eje'), fIts = fin.filter(x => x.t === 'item'), fEsp = fin.filter(x => x.t === 'esp'), fAdv = fin.find(x => x.t === 'adv');
+  const delEje = fEje ? fIts.filter(x => x.e === fEje.k).length : 0, uni = PR.unidad === 'act' ? 'actividades' : V.intermedia.toLowerCase() + 's';
+  const lineaFin = (x, mov) => `<div style="display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--bd);padding:5px 0">
+    <div style="flex:1;min-width:0">${x.e ? chip(x.e) + ' ' : ''}<b>${esc(x.l)}</b>${x.d ? `<br><small style="color:var(--mut)">${esc(x.d)}</small>` : ''}</div>
+    ${mov ? `<button class="btn sec" data-cons-mv="-1" data-t="${x.t}" data-k="${esc(x.k)}"${dsb} style="padding:2px 9px;min-height:0">↑</button><button class="btn sec" data-cons-mv="1" data-t="${x.t}" data-k="${esc(x.k)}"${dsb} style="padding:2px 9px;min-height:0">↓</button>` : ''}
+    ${locked ? '' : `<button class="link-del" data-cons-del="${x.t}" data-k="${esc(x.k)}">Quitar</button>`}</div>`;
+  const final = `<div class="panel" style="border-top:5px solid ${C.color}">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><h3 style="margin:0">Ciclo final propuesto</h3>
+      <span><button class="btn sec" data-cons-auto="1"${dsb} style="padding:6px 12px;min-height:0;font-size:13px">✨ Sugerir con lo más votado</button>
+      <button class="btn sec" data-cons-copy="1" style="padding:6px 12px;min-height:0;font-size:13px"${fin.length ? '' : ' disabled'}>📋 Copiar texto</button>
+      <button class="btn sec" data-cons-clear="1" style="padding:6px 12px;min-height:0;font-size:13px;color:#b91c1c;border-color:#b91c1c"${fin.length && !locked ? '' : ' disabled'}>Vaciar</button>
+      ${acciones} ${eliminar}</span></div>
+
+    <div id="cons-estado" style="font-size:12px;color:var(--mut);margin-top:6px">${consEstadoHtml(S.cons)}</div>
+    ${periodoHtml}
+    <p class="hint" style="margin:8px 0">Elige abajo con “＋ Al final” lo más votado o lo que consideres fundamental, y ordénalo con las flechas. ${esc(PR.txt)} Mínimo 2 especialidades y una aventura.</p>
+    <div>${bar('Eje de énfasis', !!fEje)}${bar(`Del eje ${delEje}/${PR.eje}`, delEje === PR.eje)}${bar(`De otros ejes ${fIts.length - delEje}/${PR.otros}`, !!fEje && fIts.length - delEje === PR.otros)}${bar(`Especialidades ${fEsp.length} (mínimo 2)`, fEsp.length >= 2)}${bar('Aventura', !!fAdv)}</div>
+    ${fin.length ? `<div style="margin-top:6px">
+      ${fEje ? `<div style="font-size:12px;color:var(--mut);margin-top:6px">EJE DE ÉNFASIS</div>${lineaFin(fEje, false)}` : ''}
+      ${fIts.length ? `<div style="font-size:12px;color:var(--mut);margin-top:8px">${uni.toUpperCase()} (en este orden)</div>${fIts.map(x => lineaFin(x, true)).join('')}` : ''}
+      ${fEsp.length ? `<div style="font-size:12px;color:var(--mut);margin-top:8px">ESPECIALIDADES</div>${fEsp.map(x => lineaFin(x, true)).join('')}` : ''}
+      ${fAdv ? `<div style="font-size:12px;color:var(--mut);margin-top:8px">AVENTURA EN LA NATURALEZA</div>${lineaFin(fAdv, false)}` : ''}</div>` : '<p class="empty">Aún no armas el ciclo final.</p>'}
+  </div>`;
+
+  // ---- agregados ----
+  const ejes = consTop(R.ejes), items = consTop(R.items), ideas = consTop(R.ideas), esp = consTop(R.esp), adv = consTop(R.adv), ev = consTop(R.ev);
+  const porEje = C.ejes.map(e => ({ e, l: items.filter(i => i.eje === e.id) })).filter(g => g.l.length);
+  const secHtml = (tit, cuerpo, n) => `<div class="panel"><b>${tit}</b>${n != null ? ` <span class="badge">${n}</span>` : ''}${cuerpo}</div>`;
+  const caja = (bg, col, txt) => `<div id="cons-aviso" style="margin-top:8px;padding:8px 12px;border-radius:8px;background:${bg};color:${col};font-size:13px">${txt}</div>`;
+  const aviso = !puede ? caja('#eff6ff', '#1e40af', '👁 Solo lectura: los administradores ven los ciclos de las secciones, pero no los editan, no los envían ni los aprueban.')
+    : (st === 'draft' && S.cons.bloq) ? caja('#fef3c7', '#92400e', `🔒 <b>${esc(S.cons.bloq.by)}</b> está editando el ciclo de la sección. Mientras tanto lo ves en solo lectura; se desbloquea cuando salga (o deje de editar por 1 minuto) y verás sus cambios al instante.`)
+    : (st === 'draft' && d0 && d0.cambios) ? caja('#fee2e2', '#991b1b', `↩ <b>${esc(d0.cambios.by)}</b> pidió cambios el ${consFecha(d0.cambios.at)}: “${esc(d0.cambios.comment)}”`)
+    : (st === 'sent' && !soyEmisor && !yaVoto) ? caja('#fef3c7', '#92400e', `📨 <b>${esc(d0.sentBy)}</b> envió este ciclo. Revísalo abajo y dale tu visto bueno, o pide cambios (volverá a Borrador con tu comentario).`) : '';
+  const oficialPanel = cicloOficialHtml(sec, S.cons.oficial, true, true);
+  const noHay = !R.ciclos;
+  body.innerHTML = `
+    ${consSelectorHtml(S.cons)}
+    <div class="panel" style="border-top:5px solid ${C.color}"><h2 style="margin:0">Consolidación de ciclos · ${esc(C.nombre)}${per.ini && per.fin ? ' · ' + esc(periodoCorto(per.ini, per.fin)) : ''}</h2>
+      <small style="color:var(--mut)">${R.ciclos} ciclo${R.ciclos === 1 ? '' : 's'} de ${R.miembros} integrante${R.miembros === 1 ? '' : 's'}${R.copiados ? ` · ${R.copiados} copiado${R.copiados === 1 ? '' : 's'} por el scouter (cuentan uno por integrante)` : ''}.
+      Se suman los ciclos enviados, validados y copiados${per.ini && per.fin ? ` que coinciden con el periodo ${esc(periodoTxt(per.ini, per.fin))}` : ''}.${R.sinPeriodo ? ` ${R.sinPeriodo} no indica${R.sinPeriodo === 1 ? '' : 'n'} periodo (se cuenta${R.sinPeriodo === 1 ? '' : 'n'}).` : ''}${R.otroPeriodo ? ` ${R.otroPeriodo} integrante${R.otroPeriodo === 1 ? ' tiene' : 's tienen'} ciclo de otro periodo (no se cuenta${R.otroPeriodo === 1 ? '' : 'n'}): ${esc(R.otroLista.join(', '))}. Para que cuente, ${R.otroPeriodo === 1 ? 'esa persona debe' : 'esas personas deben'} elegir en su ciclo el periodo ${esc(periodoCorto(per.ini, per.fin))}.` : ''}</small>
+      <label class="chk" style="margin-top:8px"><input type="checkbox" id="cons-bor"${conBor ? ' checked' : ''}> Incluir también los borradores</label>${aviso}</div>
+    ${oficialPanel}
+    ${noHay ? '<div class="panel"><p class="empty">Todavía no hay ciclos con actividades elegidas. Cuando los integrantes envíen su ciclo (o tú lo copies), aquí se suma lo que eligieron.</p></div>' : `
+    ${final}
+    ${secHtml('Ejes de énfasis más elegidos', ejes.length ? ejes.map(o => fila('eje', o.k, ejeOf(o.k).nombre, '', o, o.k)).join('') : vacio)}
+    ${secHtml(`${PR.unidad === 'act' ? 'Actividades' : V.intermedia + 's (caminos)'} más elegid${PR.unidad === 'act' ? 'a' : 'o'}s`,
+      porEje.length ? porEje.map(g => `<div style="margin-top:10px;font-weight:700;color:${g.e.color}">${esc(g.e.simbolo)} · ${esc(g.e.nombre)}</div>${g.l.map(i => fila('item', i.k, i.nombre, PR.unidad === 'act' ? i.desc : i.desc, i, i.eje)).join('')}`).join('') : vacio, items.length)}
+    ${secHtml('Ideas propias de los jóvenes', ideas.length ? ideas.map(i => fila('item', 'idea|' + i.k, i.nombre, `${V.intermedia} ${i.n} · idea propia`, i, i.eje)).join('') : '<p class="empty">Nadie añadió ideas propias.</p>', ideas.length)}
+    ${secHtml('Especialidades más elegidas', esp.length ? esp.map(o => fila('esp', o.k, o.nombre, '', o, '')).join('') : vacio, esp.length)}
+    ${secHtml('Aventuras en la naturaleza', adv.length ? adv.map(o => fila('adv', o.k, o.nombre, '', o, '')).join('') : vacio, adv.length)}
+    ${secHtml('Eventos deseables que propusieron', ev.length ? ev.map(o => `<div style="display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--bd);padding:6px 0" title="${esc(o.quien.join(', '))}"><span style="flex:1">${esc(o.nombre)}</span><b>${o.v}</b><small style="color:var(--mut)">voto${o.v === 1 ? '' : 's'}</small></div>`).join('') : '<p class="empty">Sin eventos propuestos.</p>', ev.length)}`}`;
+
+  const tomar = b => ({ t: b.dataset.consAdd, k: b.dataset.k, l: b.dataset.l, d: b.dataset.d || '', e: b.dataset.e || '' });
+  const guardar = a => { consGuardar(sec, a); drawConsol(); };
+  const cb = $('#cons-bor'); if (cb) cb.onchange = () => { S.consBor = cb.checked; viewConsolidacion(); };
+  const pI = $('#cons-pini'); if (pI) pI.onchange = consPeriodoCambio;
+  app().onclick = e => {
+    if (consNavClick(e, sec)) return;
+    const add = e.target.closest('[data-cons-add]'), del = e.target.closest('[data-cons-del]'), mv = e.target.closest('[data-cons-mv]');
+    if (e.target.closest('[data-cons-delc]')) return consEliminarCiclo();
+    const y = window.scrollY, redraw = a => { guardar(a); window.scrollTo(0, y); };
+    const send = e.target.closest('[data-cons-send]'), reopen = e.target.closest('[data-cons-reopen]'), vote = e.target.closest('[data-cons-vote]');
+    if (vote) {
+      let comment = '';
+      if (vote.dataset.consVote === 'changes') { comment = prompt('¿Qué cambios pides? El ciclo regresará a Borrador con tu comentario.'); if (!comment || !comment.trim()) return; }
+      else if (!confirm('¿Aprobar este ciclo final? Cuando todos los scouters de la sección lo aprueben, se publica como versión oficial.')) return;
+      return consRevisar(vote.dataset.consVote, comment);
+    }
+    if (send) {
+      const falta = consFaltantes(sec, consFinal()), pe = periodoErr((S.cons.periodo || {}).ini, (S.cons.periodo || {}).fin);
+      if (pe) falta.unshift('el periodo del ciclo (' + pe + ')');
+      if (falta.length) return toast('Para enviarlo falta: ' + falta.join(', '), 5000);
+      if (!confirm('¿Enviar el ciclo final de ' + sec + ' a la Mesa de integración? Los demás scouters de la sección deben aprobarlo (si eres el único, se aprueba al enviarlo). Quedará bloqueado mientras esté en revisión.')) return;
+      return consPersist('sent').then(ok => ok && toast(S.cons.doc && S.cons.doc.status === 'approved' ? 'Ciclo aprobado: ya es el ciclo oficial ✓' : 'Ciclo enviado a la Mesa de integración ✓', 3500));
+    }
+    if (reopen) {
+      if (!confirm(st === 'sent' ? '¿Retirar el envío? Se borran las aprobaciones y el ciclo vuelve a Borrador.' : `¿Crear la versión ${(d0.version || 0) + 1}? Parte del ciclo oficial vigente y volverá a pedir aprobación; mientras tanto los jóvenes siguen viendo la versión ${d0.version}.`)) return;
+      return consPersist('draft');
+    }
+    if (locked && (add || del || mv || e.target.closest('[data-cons-auto]') || e.target.closest('[data-cons-clear]')))
+      return toast(!puede ? 'Solo los scouters de la sección pueden editar el ciclo.' : st !== 'draft' ? 'El ciclo está en revisión o aprobado. Retira el envío o crea una versión nueva para cambiarlo.' : 'Otro scouter está editando el ciclo: espera a que lo libere.');
+    if (add) {
+      const x = tomar(add); let a = consFinal();
+      if (a.some(z => z.t === x.t && z.k === x.k)) a = a.filter(z => !(z.t === x.t && z.k === x.k));
+      else { if (x.t === 'eje' || x.t === 'adv') a = a.filter(z => z.t !== x.t); a.push(x); }
+      redraw(a);
+    } else if (del) redraw(consFinal().filter(z => !(z.t === del.dataset.consDel && z.k === del.dataset.k)));
+    else if (mv) {
+      const a = consFinal(), i = a.findIndex(z => z.t === mv.dataset.t && z.k === mv.dataset.k);
+      let j = i + (+mv.dataset.consMv); while (j >= 0 && j < a.length && a[j].t !== a[i].t) j += (+mv.dataset.consMv);
+      if (i >= 0 && j >= 0 && j < a.length) { [a[i], a[j]] = [a[j], a[i]]; redraw(a); }
+    } else if (e.target.closest('[data-cons-clear]')) { if (confirm('¿Vaciar el ciclo final propuesto?')) redraw([]); }
+    else if (e.target.closest('[data-cons-auto]')) {
+      const ej = consTop(R.ejes)[0]; if (!ej) return toast('Aún no hay ciclos que sumar');
+      const its = consTop(R.items), a = [{ t: 'eje', k: ej.k, l: ejeOf(ej.k).nombre, d: '', e: ej.k }];
+      [...its.filter(i => i.eje === ej.k).slice(0, PR.eje), ...its.filter(i => i.eje !== ej.k).slice(0, PR.otros)]
+        .forEach(i => a.push({ t: 'item', k: i.k, l: i.nombre, d: i.desc, e: i.eje }));
+      const es = consTop(R.esp), delEjeEsp = ejeOf(ej.k).especialidades, pick = [];
+      const e1 = es.find(x => delEjeEsp.includes(x.k)); if (e1) pick.push(e1);
+      es.forEach(x => { if (pick.length < 2 && !pick.includes(x)) pick.push(x); });
+      pick.forEach(x => a.push({ t: 'esp', k: x.k, l: x.nombre, d: '', e: '' }));
+      const av = consTop(R.adv)[0]; if (av) a.push({ t: 'adv', k: av.k, l: av.nombre, d: '', e: '' });
+      redraw(a);
+    } else if (e.target.closest('[data-cons-copy]')) {
+      const a = consFinal(), g = t => a.filter(z => z.t === t), L = x => '  • ' + x.l + (x.d && PR.unidad !== 'act' ? ' — ' + x.d : '');
+      const txt = [`CICLO FINAL PROPUESTO · ${C.nombre}`, '', 'Eje de énfasis: ' + (g('eje')[0] ? g('eje')[0].l : '—'), '', uni[0].toUpperCase() + uni.slice(1) + ':', ...g('item').map(L), '',
+        'Especialidades:', ...g('esp').map(L), '', 'Aventura en la naturaleza: ' + (g('adv')[0] ? g('adv')[0].l : '—')].join('\n');
+      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Texto copiado ✓'), () => toast('No se pudo copiar'));
+    }
+  };
+}
+
+
+
+// ---------------- PROGRAMA SEMANAL (Sesiones fusionadas, v33) ----------------
+// Un programa = una reunión, salida, campamento o servicio de la sección: su cabecera (como el formato P6.3), los bloques de actividades (del ciclo oficial, del banco
+// o libres), campos adicionales libres, asistencia, cuota y notas. Se guarda en el Drive de la sección (registro 'ses_*' en seccion.json).
+// Solo los scouters de la sección editan; los administradores ven todo; los jóvenes ven el calendario de su sección (sin notas ni asistencia o cuota de otros).
+const SES_TIPOS = ['Reunión', 'Salida', 'Campamento', 'Servicio', 'Otro'];
+const SES_ASIS = [['P', 'Presente', '#16a34a'], ['J', 'Justificó', '#d97706'], ['A', 'Faltó', '#dc2626']];
+const sesPad = n => String(n).padStart(2, '0');
+const isoLocal = d => `${d.getFullYear()}-${sesPad(d.getMonth() + 1)}-${sesPad(d.getDate())}`;
+const proximoSabado = () => { const d = new Date(); d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7)); return isoLocal(d); };
+const sesFechaTxt = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : 'Sin fecha';
+const sesMonto = c => (c && c.c && Number(c.m) > 0) ? Number(c.m) : 0;   // sin casilla "pagó": con concepto y monto se asume pagado
+const dinero = n => '$' + (Math.round(n * 100) / 100).toLocaleString('es-MX');
+const sesEsLibre = a => String(a.k).indexOf('libre|') === 0;
+// "Este programa contribuye al desarrollo de la progresión personal" (formato P6.3): se pueden marcar una o varias
+const SES_CONTRIB = [['etapas', 'Etapas de progresión'], ['esp', 'Especialidades'], ['adv', 'Aventuras en la naturaleza'], ['mundo', 'Mundo mejor']];
+const SES_CONTRIB_DE = { item: 'etapas', esp: 'esp', adv: 'adv' };   // al agregar un bloque del ciclo oficial se marca solo
+// Medidas de seguridad: el scouter solo marca las que se cumplen (en salidas, campamentos y servicios se suman las del segundo grupo)
+const SES_SEG_BASE = ['Botiquín de primeros auxilios completo y a la mano', 'Revisé el lugar: terreno, riesgos y salidas de emergencia', 'Lista de asistencia, fichas médicas y teléfonos de emergencia a la mano',
+  'Alergias y medicamentos de los jóvenes revisados', 'Agua para hidratarse durante toda la actividad', 'Mínimo dos adultos presentes con los jóvenes (protección al menor)',
+  'Plan B en caso de lluvia, frío o calor', 'Material y juegos revisados (sin riesgos)', 'Conteo de jóvenes al inicio, en los traslados y al cierre', 'Los jóvenes salen solo con su padre, madre o persona autorizada'];
+const SES_SEG_SALIDA = ['Autorizaciones firmadas por los padres (FAES)', 'Transporte seguro, con conductor y seguro vigente', 'Fuego, herramientas y cocina solo con supervisión de un adulto',
+  'Ruta, horarios y lugar compartidos con los padres', 'Dos scouters con teléfono y señal para emergencias', 'Ubicación del hospital o centro de salud más cercano'];
+const sesTitulo = d => d.titulo || ((d.prog && d.prog.contribuye) || []).map(k => (SES_CONTRIB.find(x => x[0] === k) || [])[1]).filter(Boolean).join(' · ');
+
+// Banco estándar de bloques de una reunión (el consejo cambia de nombre según la sección). Es el punto de partida; cada bloque se puede editar.
+function sesBanco(sec) {
+  const consejo = { Manada: 'Consejo de Roca', Tropa: 'Consejo de Patrulla', Comunidad: 'Consejo de Equipo / Asamblea', Clan: 'Consejo de Clan' }[sec] || 'Consejo';
+  return [
+    { act: 'Ceremonia de inauguración, honores a la bandera y oración scout', dur: 15, resp: 'Scouter de turno', obj: 'Mística, disciplina y encuadre de la reunión' },
+    { act: 'Juego rompehielos / dinámica de integración', dur: 30, resp: 'Animación', obj: 'Activación física y trabajo en equipo' },
+    { act: 'Actividad técnica / especialidades / sendero de progresión', dur: 45, resp: 'Scouters y guías', obj: 'Desarrollo de competencias y adelanto personal' },
+    { act: consejo, dur: 30, resp: 'Guías', obj: 'Evaluación y toma de acuerdos' },
+    { act: 'Gran juego de aplicación', dur: 45, resp: 'Jefatura de sección', obj: 'Aplicación práctica de lo aprendido y diversión' },
+    { act: 'Ceremonia de clausura, entrega de insignias y avisos', dur: 15, resp: 'Jefe de sección', obj: 'Cierre formativo y retroalimentación' }];
+}
+const sesNuevoBloque = o => ({ id: 'b' + Math.random().toString(36).slice(2, 8), k: '', t: '', e: '', act: '', dur: '', resp: '', obj: '', desc: '', mat: '', ...o });
+// Cabecera, bloques y campos libres de un programa. Una sesión de la versión anterior (solo con actividades) se convierte en bloques al abrirla.
+function sesProg(d) {
+  if (!d.prog) d.prog = { eje: '', objetivo: '', materiales: '', seguridad: [], anexos: '', responsable: '', contribuye: [],
+    bloques: (d.acts || []).map(a => sesNuevoBloque({ k: sesEsLibre(a) ? '' : a.k, act: a.l, e: a.e || '', t: sesEsLibre(a) ? '' : (a.t || 'item') })) };
+  d.prog.bloques = d.prog.bloques || []; d.prog.contribuye = d.prog.contribuye || [];
+  if (typeof d.prog.seguridad === 'string') { d.prog.seguridadOtra = d.prog.seguridad; d.prog.seguridad = []; }
+  d.prog.seguridad = d.prog.seguridad || [];
+  if (d.prog.extras) { const ex = d.prog.extras; delete d.prog.extras; ex.forEach(x => d.prog.bloques.push(sesNuevoBloque({ act: x.n, desc: x.v }))); }   // los campos adicionales de antes ahora son bloques
+  return d.prog;
+}
+// Las actividades del ciclo oficial que lleva el programa (cuentan como cumplidas para quien asista)
+function sesSyncActs(d) {
+  const vistos = {}; d.acts = sesProg(d).bloques.filter(b => b.k && !vistos[b.k] && (vistos[b.k] = 1)).map(b => ({ k: b.k, l: b.act, e: b.e || '', t: b.t || 'item' }));
+}
+// Materiales del programa = el material de cada bloque, sin repetir
+function sesMateriales(d) {
+  const vistos = new Set(), out = [];
+  sesProg(d).bloques.forEach(b => String(b.mat || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean).forEach(m => { const k = m.toLowerCase(); if (!vistos.has(k)) { vistos.add(k); out.push(m); } }));
+  return out.join(', ');
+}
+// Eje temático del ciclo oficial que rige en la fecha del programa
+function sesEjeCiclo(s, d) { const ver = sesUltimaVersion(s, d.fecha), e = ver && ver.final.find(x => x.t === 'eje'); return e ? e.l : ''; }
+// Lo que se calcula solo antes de guardar: actividades del ciclo, materiales y eje temático
+function sesSincronizar(s, d) { sesSyncActs(d); const P = sesProg(d); P.materiales = sesMateriales(d); const e = sesEjeCiclo(s, d); if (e) P.eje = e; }
+const sesHm = m => m == null ? '' : sesPad(Math.floor(m / 60) % 24) + ':' + sesPad(m % 60);
+// Hora de inicio y de fin de cada bloque, a partir de la hora de la sesión y la duración de cada uno
+function sesHoras(d) {
+  const p = sesProg(d), t = /^(\d{2}):(\d{2})$/.exec(d.hora || ''); let m = t ? (+t[1]) * 60 + (+t[2]) : null;
+  return p.bloques.map(b => { const ini = m, dur = Number(b.dur) || 0; if (m !== null) m += dur; return { ini, fin: m, dur }; });
+}
+const sesHoraTxt = (h, b) => h.ini != null ? `${sesHm(h.ini)}–${sesHm(h.fin)}` : (Number(b.dur) ? b.dur + ' min' : '—');
+const sesDurTxt = min => min >= 60 ? `${Math.floor(min / 60)} h${min % 60 ? ' ' + (min % 60) + ' min' : ''}` : min + ' min';
+
+// ---- Asistencia y cuota: borrador -> enviada (en validación) -> validada. Corregir una validada exige un motivo y queda en la bitácora (r.hist) ----
+const SES_EST = { borrador: ['✏️ Borrador', '#e2e8f0', '#475569'], enviada: ['📨 En validación', '#fef3c7', '#92400e'], validada: ['🔒 Validada', '#dcfce7', '#166534'] };
+const sesAsisDe = r => r.asis || { estado: 'borrador' };
+const sesBloq = r => sesAsisDe(r).estado !== 'borrador';
+const sesEstBadge = r => { const e = SES_EST[sesAsisDe(r).estado] || SES_EST.borrador; return `<span class="badge" style="background:${e[1]};color:${e[2]}">${e[0]}</span>`; };
+// Avisos: entradas de la bitácora de otro scouter que todavía no marco como vistas
+const sesAvisos = (r, email) => (r.hist || []).filter(h => h.email !== email && ['reabrir', 'cambios', 'envio'].includes(h.tipo) && !(h.vistos || {})[email]);
+const sesCuotaTxt = c => c && c.c ? `${c.c === 'Otro' && c.o ? c.o : c.c} ${dinero(Number(c.m) || 0)}` : 'sin cuota';
+function sesCambioTxt(s, c) {
+  const nom = em => { const m = s.miembros.find(x => x.email.toLowerCase() === em); return m ? m.nombre : em; };
+  const al = k => (SES_ASIS.find(x => x[0] === k) || [])[1] || 'sin marcar';
+  const val = (f, v) => f === 'prog.contribuye' ? String(v || '').split(',').filter(Boolean).map(k => (SES_CONTRIB.find(x => x[0] === k) || [])[1] || k).join(', ') || '—' : (v === '' || v == null ? '—' : String(v));
+  if (c.k === 'a') return `${nom(c.em)}: asistencia ${al(c.de)} → ${al(c.a)}`;
+  if (c.k === 'c') return `${nom(c.em)}: cuota ${sesCuotaTxt(c.de)} → ${sesCuotaTxt(c.a)}`;
+  if (c.k === 'f') return `${c.n}: “${val(c.f, c.de)}” → “${val(c.f, c.a)}”`;
+  if (c.op === 'add') return `Bloque agregado: ${c.act || '(sin nombre)'}`;
+  if (c.op === 'del') return `Bloque quitado: ${c.act || '(sin nombre)'}`;
+  if (c.op === 'orden') return 'Cambió el orden de los bloques';
+  return `Bloque “${c.act || '(sin nombre)'}” · ${c.n}: “${val('', c.de)}” → “${val('', c.a)}”`;
+}
+// Estado de la asistencia y los botones que corresponden a quien la está viendo
+function sesAsisEstadoHtml(s, r) {
+  const AS = sesAsisDe(r), est = AS.estado, yo = me().email, b = (acc, txt, extra) => `<button type="button" class="btn ${extra || ''}" data-sacc="${acc}" style="padding:5px 12px;min-height:0;font-size:13px;margin:2px 4px 2px 0">${txt}</button>`;
+  let msg = '', btns = '';
+  const esSc = me().rol === 'scouter', evalCerrada = !!(r.eval && r.eval.estado === 'cerrada');
+  if (est === 'borrador') {
+    if (AS.pedido) msg += `<div class="hint" style="background:#fef3c7;color:#92400e;margin:6px 0">↩ <b>${esc(AS.pedido.by)}</b> pidió cambios (${consFecha(AS.pedido.at)}): “${esc(AS.pedido.comment)}”</div>`;
+    if (AS.reabierta) msg += '<div class="hint" style="background:#ede9fe;color:#5b21b6;margin:6px 0">✏️ <b>Corrección en curso.</b> Lo que cambies queda en la bitácora y los demás scouters recibirán el aviso.</div>';
+    msg += esSc ? '<small style="color:var(--mut)">Cuando el programa, la asistencia y la cuota estén listos, envíalos a validar: los otros scouters de la sección los validan (por mayoría; si eres el único, se validan al enviar) y quedan bloqueados. Si otro scouter pide cambios, edítalos aquí y vuelve a enviar.</small>'
+      : '<small style="color:var(--mut)">Cuando el programa del sábado esté listo, envíalo: los scouters del Clan lo revisan y lo validan. Si piden cambios los verás aquí; edítalo y vuelve a enviarlo.</small>';
+    btns = b('enviar', '📨 Enviar a validar');
+  } else if (est === 'enviada') {
+    const falta = (AS.req || []).filter(q => !(AS.votos || {})[q.email]).map(q => q.nombre), debo = (AS.req || []).some(q => q.email === yo) && !(AS.votos || {})[yo], hay = (AS.cEnv == null ? 1 : AS.cEnv) + Object.keys(AS.votos || {}).length;
+    msg = `<div style="font-size:13px;margin:6px 0">Enviado por <b>${esc(AS.envio.nombre)}</b> (${consFecha(AS.envio.at)}). Validaciones: <b>${hay} de ${AS.need || 1}</b> necesarias${AS.n > 2 ? ` (mayoría de ${AS.n} scouters)` : ''}. Pueden validar: <b>${esc(falta.join(', ') || '—')}</b>. Mientras tanto nada se puede cambiar: quien quiera modificar algo pide cambios.</div>`;
+    btns = AS.envio.email === yo ? b('retirar', '↩ Retirar envío', 'sec') : debo ? b('aprobar', '✔ Validar') + b('cambios', '✎ Pedir cambios', 'sec') : '';
+  } else {
+    const v = (r.hist || []).filter(h => h.tipo === 'validacion').pop();
+    msg = `<div style="font-size:13px;margin:6px 0">🔒 ${esc((v && v.texto) || 'Validada')}${AS.validadaAt ? ' · ' + consFecha(AS.validadaAt) : ''}. ${evalCerrada ? 'Además ya está <b>evaluado</b>: no se puede modificar de ninguna manera.' : esSc ? 'Todo está bloqueado: para cambiar algo usa “Corregir”, con el motivo.' : 'Todo está bloqueado: si algo debe cambiar, avisa a tus scouters.'}</div>`;
+    btns = esSc && !evalCerrada ? b('reabrir', '✏️ Corregir (con motivo)', 'sec') : '';
   }
+  return `<div style="margin:4px 0"><span style="font-weight:600">${sesEstBadge(r)}</span>${msg}${s.puede ? `<div>${btns}</div>` : ''}</div>`;
+}
+// Bitácora de cambios de la asistencia y cuota, y los avisos para el scouter
+function sesBitacoraHtml(s, r) {
+  const yo = me().email, hist = r.hist || [], av = s.puede ? sesAvisos(r, yo) : [];
+  const acc = { envio: 'envió el programa, la asistencia y la cuota a validar', retiro: 'retiró el envío', cambios: 'pidió cambios', reabrir: 'reabrió el programa validado para corregirlo', evaluacion: 'cerró la evaluación' };
+  const ico = { envio: '📨', retiro: '↩', cambios: '↩', reabrir: '✏️', validacion: '🔒', evaluacion: '⭐' };
+  const fila = h => {
+    const cab = h.tipo === 'validacion' ? `<b>Validada.</b> ${esc(h.texto || '')}` : `<b>${esc(h.email === yo ? 'Tú' : h.by)}</b> ${acc[h.tipo] || h.tipo}${h.texto ? `: “${esc(h.texto)}”` : ''}`;
+    const cc = h.tipo === 'reabrir' ? ((h.cambios || []).length ? `<ul style="margin:3px 0 0 18px;padding:0">${h.cambios.map(c => `<li>${esc(sesCambioTxt(s, c))}</li>`).join('')}</ul><small style="color:var(--mut)">Cambios hechos por: ${esc(Object.values(h.editores || {}).join(', '))}</small>` : '<div><small style="color:var(--mut)">Aún sin cambios.</small></div>') : '';
+    return `<div style="padding:5px 8px;border-bottom:1px solid var(--bd);font-size:13px;${av.includes(h) ? 'background:#fef9c3;' : ''}"><small style="color:var(--mut)">${consFecha(h.at)}</small> ${ico[h.tipo] || ''} ${cab}${av.includes(h) ? ' <span class="badge" style="background:#f59e0b;color:#fff">nuevo</span>' : ''}${cc}</div>`;
+  };
+  const aviso = av.length ? `<div class="hint" style="background:#fef3c7;color:#92400e;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0">🔔 Hay ${av.length} aviso${av.length > 1 ? 's' : ''} de otro scouter sobre este programa. <button type="button" class="btn" data-sacc="visto" style="padding:4px 12px;min-height:0;font-size:13px">Enterado</button></div>` : '';
+  return aviso + (hist.length ? `<details style="margin-top:6px"${av.length || sesAsisDe(r).reabierta ? ' open' : ''}><summary style="cursor:pointer;font-size:13px"><b>Bitácora de validación y cambios</b> (${hist.length})</summary>${hist.slice().reverse().map(fila).join('')}</details>` : '');
+}
+function sesBitDom() { const s = S.ses, r = s && s.list.find(x => x.id === s.abierta), el = $('#ses-bit'); if (r && el) el.innerHTML = sesBitacoraHtml(s, r); }
+// Lo que cambia en el servidor (estado, bitácora) se copia al programa abierto
+function sesTomar(r, rec) { r.data = rec.data; r.updated = rec.updated; r.by = rec.by; r.asis = rec.asis; r.hist = rec.hist; r.eval = rec.eval; }
+const sesEvBadge = r => { const v = r.eval; if (!v) return '';
+  if (v.estado !== 'cerrada') return '<span class="badge" style="background:#e0e7ff;color:#3730a3">⭐ Evaluación en curso</span>';
+  return v.pct == null ? '<span class="badge" style="background:#e2e8f0;color:#475569">⭐ No se realizó</span>' : `<span class="badge" style="background:${v.aprueba ? '#dcfce7' : '#fee2e2'};color:${v.aprueba ? '#166534' : '#991b1b'}">⭐ ${v.pct} %</span>`; };
+// Actividades que no se realizaron (evaluación cerrada con "No se realizó") y vuelven a sugerirse en los programas posteriores, las del ciclo primero
+function sesPendientes(list, r) {
+  const f = (r.data && r.data.fecha) || '', out = [], noRe = (r.data.prog && r.data.prog.noRe) || [];
+  list.forEach(x => {
+    if (x.id === r.id || x.deleted || !x.eval || x.eval.estado !== 'cerrada' || !((x.data.fecha || '') < f)) return;
+    const bl = (x.data.prog && x.data.prog.bloques) || [];
+    Object.keys(x.eval.items || {}).forEach(id => {
+      const it = x.eval.items[id]; if (it.r !== 'noreal' || it.rep === false) return;
+      const b = bl.find(z => z.id === id) || (id === 'total' ? sesNuevoBloque({ act: sesTitulo(x.data) || 'Programa del ' + sesFechaTxt(x.data.fecha) }) : null); if (!b) return;
+      const key = x.id + '|' + id;
+      const hecho = list.some(y => !y.deleted && (y.data.fecha || '') > (x.data.fecha || '') && ((y.data.prog && y.data.prog.bloques) || []).some(z => z.reDe === key || (b.k && z.k === b.k)));
+      if (!hecho && !noRe.includes(key)) out.push({ key, de: x, b });
+    });
+  });
+  return out.sort((a, c) => (c.b.k ? 1 : 0) - (a.b.k ? 1 : 0) || a.de.data.fecha.localeCompare(c.de.data.fecha));
+}
+function sesPendHtml(s, r) {
+  const p = sesPendientes(s.list, r); if (!p.length) return '';
+  return `<div class="hint" style="background:#fff7ed;border-color:#fdba74;color:#9a3412;margin:8px 0"><b>↻ Pendientes por reprogramar</b> <small>(no se realizaron en un programa anterior; las del ciclo van primero)</small>
+    ${p.map(x => `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid #fed7aa;padding:5px 0;margin-top:4px"><span style="flex:1;min-width:200px">${x.b.k ? '📌 ' : ''}<b>${esc(x.b.act)}</b> <small>· del ${esc(sesFechaTxt(x.de.data.fecha))}</small></span>
+      <button type="button" class="btn" data-sre-add="${esc(x.key)}" style="padding:3px 11px;min-height:0;font-size:12px">＋ Agregar a este programa</button>
+      <button type="button" class="btn sec" data-sre-no="${esc(x.key)}" style="padding:3px 11px;min-height:0;font-size:12px">No reprogramar</button></div>`).join('')}</div>`;
+}
+// Resumen de la evaluación dentro del programa (la evaluación se hace en la pestaña Evaluación)
+function sesEvResumenHtml(s, r) {
+  const v = r.eval, est = sesAsisDe(r).estado;
+  if (v && v.estado === 'cerrada') return `<div class="panel" style="border-left:5px solid ${v.pct == null ? '#94a3b8' : v.aprueba ? '#16a34a' : '#dc2626'}"><b>⭐ Evaluación</b> ${sesEvBadge(r)}
+    <div style="font-size:13px;margin-top:4px">${v.pct == null ? 'Ninguna actividad se realizó.' : `${v.pct} % de las actividades funcionó: ${v.aprueba ? 'evaluación aprobatoria' : 'no llega al 60 %'}.`}${v.noreal ? ` ${v.noreal} no se realizó${v.noreal === 1 ? '' : 'ron'}.` : ''} El programa ya está evaluado: no se puede modificar.</div></div>`;
+  if (est === 'validada' && s.puede && me().rol === 'scouter') return `<div class="panel" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><span style="font-size:13px">⭐ ${v ? 'Evaluación en curso.' : 'Cuando se realice la actividad, evalúa qué funcionó.'}</span>
+    <button class="btn sec" data-ses-evaluar="1" style="padding:5px 12px;min-height:0;font-size:13px">Ir a evaluar</button></div>`;
+  return '';
+}
 
-  const btnP = $('#btnPrintInf');
-  if (btnP) btnP.onclick = () => window.print();
+async function sesAcc(accion) {
+  const s = S.ses, r = s && s.list.find(x => x.id === s.abierta); if (!r || !s.puede) return;
+  let motivo = '';
+  if (accion === 'cambios') motivo = prompt('¿Qué cambios pides? (le llegan a quien envió la asistencia)');
+  if (accion === 'reabrir') motivo = prompt('¿Por qué se corrige una asistencia ya validada? Queda en la bitácora y se avisa a los demás scouters.');
+  if (motivo === null) return;
+  if ((accion === 'cambios' || accion === 'reabrir') && !String(motivo).trim()) return toast('Escribe el motivo.', 3500);
+  if (accion === 'enviar') {
+    if (!confirm('Al enviarla, la asistencia, la cuota, la fecha y el tipo quedan bloqueados mientras se validan. ¿Enviar?')) return;
+    if (!(await sesPersist(r))) return;
+  }
+  const y = window.scrollY;
+  try {
+    const j = await API.sesAccion(s.sec, { id: r.id, accion, motivo: String(motivo).trim(), baseUpdated: r.updated });
+    sesTomar(r, j.record);
+    if (j.conflict) toast('Otro scouter cambió este programa: se cargó su versión. Revísalo y vuelve a intentarlo.', 5000);
+    else if (accion !== 'visto') toast({ enviar: 'Enviada a validar', retirar: 'Envío retirado', aprobar: 'Listo, la validaste', cambios: 'Se pidieron los cambios', reabrir: 'Reabierta para corregir' }[accion] + (r.asis && r.asis.estado === 'validada' && accion === 'enviar' ? ': como eres el único scouter, quedó validada' : ''), 3500);
+    s.err = '';
+  } catch (e) { toast(e.message, 5000); }
+  drawSesiones(); window.scrollTo(0, y);
+}
+
+// ---- PDF del programa: formato oficial P6.3 (se rellena el PDF original) y versión práctica (tabla minuto a minuto para usar en la actividad) ----
+// Nombre corto de cada medida de seguridad (el campo del formato P6.3 es pequeño)
+const SES_SEG_CORTA = { 0: 'Botiquín', 1: 'Lugar revisado', 2: 'Fichas médicas y teléfonos', 3: 'Alergias y medicamentos', 4: 'Agua', 5: 'Mínimo 2 adultos', 6: 'Plan B', 7: 'Material revisado', 8: 'Conteo de jóvenes', 9: 'Salida con padres o autorizado' };
+const SES_SEG_CORTA_SALIDA = ['Autorizaciones FAES', 'Transporte seguro', 'Fuego y herramientas supervisados', 'Ruta compartida a padres', '2 scouters con teléfono', 'Hospital cercano'];
+const sesSegCorta = x => { let i = SES_SEG_BASE.indexOf(x); if (i >= 0) return SES_SEG_CORTA[i]; i = SES_SEG_SALIDA.indexOf(x); return i >= 0 ? SES_SEG_CORTA_SALIDA[i] : x; };
+const sesNorm = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function sesEjeNombre(s, id) { const C = CATALOGO[s.sec], e = C && (C.ejes || []).find(x => x.id === id); return e ? e.nombre : ''; }
+function sesDatosPdf(s, r) {
+  const d = r.data, P = sesProg(d), hrs = sesHoras(d), tot = hrs.reduce((a, h) => a + h.dur, 0), ejeTxt = sesEjeCiclo(s, d) || P.eje || '';
+  const ini = hrs.length && hrs[0].ini != null ? sesHm(hrs[0].ini) : (d.hora || ''), fin = hrs.length && hrs[hrs.length - 1].fin != null ? sesHm(hrs[hrs.length - 1].fin) : '';
+  const eje = EJES.find(e => sesNorm(ejeTxt).includes(sesNorm(e.name)));
+  return { d, P, hrs, tot, ejeTxt, ini, fin, eje };
+}
+// Los datos del programa como los espera el formato oficial P6.3 (el mismo del formato "Programa de actividades" del Clan)
+function sesPdfOficial(s, r) {
+  const { d, P, hrs, tot, ejeTxt, fin, eje } = sesDatosPdf(s, r), c = P.contribuye;
+  return { type: 'programa', title: sesTitulo(d), photos: [], data: { grupo: CONFIG.GRUPO, seccion: s.sec, nombreSeccion: s.sec, scouter: P.responsable, lugar: d.lugar,
+    seguridad: [...P.seguridad.map(sesSegCorta), P.seguridadOtra].filter(Boolean).join('; '), objetivo: P.objetivo, materiales: sesMateriales(d), eje: eje ? eje.n : 0,
+    horaInicio: d.hora, horaFin: fin, fecha: d.fecha, duracion: tot ? sesDurTxt(tot) : '', cEtapas: c.includes('etapas'), cEsp: c.includes('esp'), cAventuras: c.includes('adv'), cMundo: c.includes('mundo'),
+    filas: P.bloques.map((b, i) => ({ tiempo: sesHoraTxt(hrs[i], b), actividad: b.act, responsable: b.resp, funciono: false })), anexos: P.anexos } };
+}
+function sesPdfPractico(s, r) {
+  const { d, P, hrs, tot, ejeTxt, fin } = sesDatosPdf(s, r);
+  return { titulo: 'PROGRAMA DE ' + String(d.tipo || 'Reunión').toUpperCase(), grupo: CONFIG.GRUPO, seccion: s.sec, color: (CATALOGO[s.sec] || {}).color, fecha: d.fecha, hora: d.hora, lugar: d.lugar, tipo: d.tipo || 'Reunión',
+    tema: sesTitulo(d), responsable: P.responsable, eje: ejeTxt, objetivo: P.objetivo, materiales: sesMateriales(d), cierre: fin, duracion: tot ? sesDurTxt(tot) : '',
+    filas: P.bloques.map((b, i) => ({ hora: hrs[i].ini != null ? sesHm(hrs[i].ini) : '', dur: Number(b.dur) || 0, eje: sesEjeNombre(s, b.e) || ejeTxt, obj: b.obj, resp: b.resp, act: b.act, desc: b.desc, mat: b.mat })) };
+}
+async function sesPdf(kind) {
+  const s = S.ses, r = s && s.list.find(x => x.id === s.abierta); if (!r) return;
+  const btn = document.querySelector(`[data-ses-pdf="${kind}"]`), txt0 = btn && btn.textContent; if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
+  try {
+    if (s.puede && !sesBloq(r)) await sesPersist();
+    const bytes = kind === 'oficial' ? await PDFGen.build(sesPdfOficial(s, r), { nombre: me().nombre, email: me().email }, async () => '') : await PDFGen.buildPractico(sesPdfPractico(s, r));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a'); a.href = url; a.download = `${kind === 'oficial' ? 'Programa P6.3' : 'Programa práctico'} ${s.sec} ${r.data.fecha || ''}.pdf`; document.body.appendChild(a); a.click(); a.remove();
+    S.sesPdfUrl = url;
+  } catch (e) { alert('No se pudo generar el PDF:\n' + e.message); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = txt0; } }
+}
+
+// Los jóvenes del Clan arman sus propios programas del sábado con este mismo módulo; los validan los scouters del Clan
+const esClanJoven = u => !!u && u.rol === 'scout' && u.seccion === 'Clan';
+const clanProgramaHomeHtml = () => `<div class="panel" style="padding:8px 14px;margin:6px 0;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+  <span style="font-size:14px">📋 <b>Programa Semanal del Clan</b> · Ustedes arman el programa de cada sábado; los scouters del Clan lo validan.</span>
+  <button class="btn sec" data-ses-clan="1" style="padding:5px 12px;min-height:0;font-size:13px">Abrir</button></div>`;
+function sesSecciones(u) {
+  const isGlobal = u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com';
+  let secs = Object.keys(CATALOGO);
+  if (!isGlobal) { const mias = secs.filter(x => u.asignados.includes(x)); secs = mias.length ? mias : secs.filter(x => x === u.seccion); }
+  return { secs: secs.length ? secs : Object.keys(CATALOGO), isGlobal };
+}
+
+async function viewProgramaSemanal() {
+  if (S.ses && S.ses.t) await sesPersist();
+  setHeader(); app().className = 'wide';
+  const u = me(), cj = esClanJoven(u), { secs, isGlobal } = cj ? { secs: ['Clan'], isGlobal: false } : sesSecciones(u), opts = isGlobal ? [...secs, 'Todas'] : secs;
+  const sec = opts.includes(S.sesSec) ? S.sesSec : (isGlobal ? 'Todas' : (secs.includes(u.seccion) ? u.seccion : secs[0]));
+  S.sesSec = sec;
+  const pill = x => `<button class="btn ${x === sec ? '' : 'sec'}" data-ses-sec="${x}" style="padding:5px 11px;min-height:0;font-size:12px;border-radius:999px;${x === sec && CATALOGO[x] ? `background:${CATALOGO[x].color};border-color:${CATALOGO[x].color};color:#fff;` : ''}">${x === 'Todas' ? '🗂 Todas (agenda unificada)' : esc(x)}</button>`;
+  app().innerHTML = `${cj ? '<div style="margin-bottom:10px"><button class="btn sec" data-ses-home="1" style="padding:7px 13px;min-height:0;font-size:13px">← Volver al inicio</button></div>' : scouterTabBar('programa')}${opts.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${opts.map(pill).join('')}</div>` : ''}<div id="ses-body"><p class="empty">Cargando el programa…</p></div>`;
+  if (!cj) bindTabBarEvents();
+  app().onclick = sesClick;
+  const lista = sec === 'Todas' ? secs : [sec];
+  const cargas = await Promise.all(lista.map(async x => { try { return { sec: x, rs: await API.secGet(x) }; } catch (e) { return { sec: x, rs: [], err: e.message }; } }));
+  if (S.sesSec !== sec || !$('#ses-body')) return;
+  const ses = { sec, todas: sec === 'Todas', puede: sec !== 'Todas' && (cj ? API.secEscribeSes(u, sec) : API.secEscribe(u, sec)), saving: false, t: null, err: cargas.map(c => c.err).filter(Boolean).join(' · '),
+    list: cargas.flatMap(c => c.rs.filter(r => r.type === 'sesion').map(r => ({ ...r, sec: c.sec }))),
+    ofs: sec === 'Todas' ? [] : cargas[0].rs.filter(r => r.type === 'cicloOficial'), miembros: [], abierta: S.sesAbierta || null };
+  if (cj) ses.miembros = ((cargas[0].rs.find(r => r.type === 'miembros') || {}).data || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
+  else if (sec !== 'Todas') {
+    try { ses.miembros = (await API.scouts()).filter(m => m.email && m.rol !== 'scouter' && m.rol !== 'inactivo' && (m.seccion || '') === sec).sort((a, b) => a.nombre.localeCompare(b.nombre)); }
+    catch (e) { ses.err = (ses.err ? ses.err + ' · ' : '') + 'No se pudo leer la lista de integrantes: ' + e.message; }
+  }
+  if (S.sesSec !== sec || !$('#ses-body')) return;
+  S.ses = ses; drawSesiones();
+}
+
+function drawSesiones() {
+  const s = S.ses; if (!s || !$('#ses-body')) return;
+  if (s.abierta && s.list.some(r => r.id === s.abierta)) drawSesDetalle(); else { s.abierta = S.sesAbierta = null; drawSesLista(); }
+}
+
+function sesUltimaVersion(s, fecha) { const of = ofVigente(s.ofs, fecha), v = of && of.data && of.data.versiones; return v && v.length ? v[v.length - 1] : null; }
+
+// Mes con el que abre la lista: el del próximo programa; si no hay, el del último; si no hay ninguno, el mes actual
+function sesMesDefault(list) {
+  const hoy = isoLocal(new Date()), f = list.map(r => r.data.fecha).filter(Boolean).sort(), prox = f.find(x => x >= hoy);
+  return (prox || f[f.length - 1] || hoy).slice(0, 7);
+}
+function drawSesLista() {
+  const s = S.ses, body = $('#ses-body'), hoy = isoLocal(new Date());
+  if (!s.mes || !/^\d{4}-\d{2}$/.test(s.mes)) s.mes = /^\d{4}-\d{2}$/.test(S.sesMes || '') ? S.sesMes : sesMesDefault(s.list);
+  S.sesMes = s.mes;
+  const delMes = s.list.filter(r => (r.data.fecha || '').slice(0, 7) === s.mes);
+  const orden = [...delMes].sort((a, b) => (b.data.fecha || '').localeCompare(a.data.fecha || ''));
+  const ver = sesUltimaVersion(s), items = ver ? ver.final.filter(x => x.t === 'item') : [];
+  const cuenta = k => s.list.filter(r => (r.data.acts || []).some(a => a.k === k)).length, avisosTot = s.puede ? s.list.reduce((a, r) => a + sesAvisos(r, me().email).length, 0) : 0;
+  const conSesion = items.filter(x => cuenta(x.k) > 0).length;
+  const card = r => {
+    const d = r.data, as = d.asistencia || {}, tot = Object.keys(as).length, pres = Object.values(as).filter(x => x === 'P').length, cuota = Object.values(d.cuota || {}).reduce((a, c) => a + sesMonto(c), 0);
+    const nombres = ((d.prog && d.prog.bloques) || []).length ? d.prog.bloques.map(b => b.act).filter(Boolean) : (d.acts || []).map(a => a.l);
+    const col = (CATALOGO[r.sec] || {}).color || '#64748b', pasada = (d.fecha || '9999') < hoy;
+    return `<div class="panel" data-ses-open="${esc(r.id)}" data-ses-de="${esc(r.sec)}" style="cursor:pointer;border-left:5px solid ${col};margin:8px 0">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline"><b>${esc(sesFechaTxt(d.fecha))}${d.hora ? ' · ' + esc(d.hora) : ''}</b>
+        <span>${s.todas ? `<span class="badge" style="background:${col};color:#fff">${esc(r.sec)}</span> ` : ''}<span class="badge">${esc(d.tipo || 'Reunión')}</span> <span class="badge" style="background:${pasada ? '#e2e8f0' : '#dcfce7'};color:${pasada ? '#475569' : '#166534'}">${pasada ? 'Realizada' : 'Próxima'}</span> ${sesEstBadge(r)} ${sesEvBadge(r)}${s.puede && sesAvisos(r, me().email).length ? ' <span title="Aviso de otro scouter sin ver">🔔</span>' : ''}</span></div>
+      <div style="font-size:15px;margin-top:2px">${esc(sesTitulo(d) || 'Programa sin enfoque definido')}${d.lugar ? ` <small style="color:var(--mut)">· ${esc(d.lugar)}</small>` : ''}</div>
+      ${nombres.length ? `<div style="margin-top:4px">${nombres.slice(0, 4).map(a => `<span style="display:inline-block;background:#ece8fa;border-radius:999px;padding:2px 9px;font-size:12px;margin:2px 4px 2px 0">${esc(a)}</span>`).join('')}${nombres.length > 4 ? `<small style="color:var(--mut)">+${nombres.length - 4} más</small>` : ''}</div>` : ''}
+      <div style="font-size:12px;color:var(--mut);margin-top:4px">${tot ? `Asistencia: ${pres} presentes de ${tot} marcados` : 'Sin asistencia registrada'}${cuota > 0 ? ` · Cuota recaudada: ${dinero(cuota)}` : ''}</div></div>`;
+  };
+  const cobertura = (!s.todas && items.length) ? `<div class="panel"><b>Actividades del ciclo oficial${ver.periodo ? ' ' + periodoCorto(ver.periodo.ini, ver.periodo.fin) : ''} (versión ${ver.v}) en el programa</b> <span class="badge">${conSesion}/${items.length}</span>
+      <div style="margin-top:6px">${items.map(x => { const n = cuenta(x.k); return `<span style="display:inline-block;margin:2px 5px 2px 0;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${n ? '#dcfce7' : '#fee2e2'};color:${n ? '#166534' : '#991b1b'}">${n ? '✓ ' + n + '× ' : '⚠ sin programar · '}${esc(x.l)}</span>`; }).join('')}</div></div>` : '';
+  body.innerHTML = `
+    <div class="panel" style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
+      <div><h2 style="margin:0">${s.todas ? 'Agenda unificada del Programa Semanal' : 'Programa Semanal de ' + esc(s.sec)}</h2>
+        <small style="color:var(--mut)">${s.todas ? 'Reuniones, salidas y servicios de las 4 secciones, por fecha (solo lectura).' : ver ? `Ciclo oficial vigente${ver.periodo ? ' (' + periodoCorto(ver.periodo.ini, ver.periodo.fin) + ')' : ''}: versión ${ver.v}. Arma el programa de cada reunión con sus actividades; los jóvenes lo ven en su calendario.` : 'Aún no hay ciclo oficial aprobado: puedes armar programas con actividades del banco o libres y ligarlas al ciclo cuando se apruebe.'}</small></div>
+      ${s.puede ? '<button class="btn" data-ses-new="1">➕ Nuevo programa</button>' : ''}</div>
+    ${s.err ? `<div class="hint" style="background:#fee2e2;color:#991b1b">⚠ ${esc(s.err)}</div>` : ''}
+    ${avisosTot ? `<div class="hint" style="background:#fef3c7;color:#92400e">🔔 Tienes ${avisosTot} aviso${avisosTot > 1 ? 's' : ''} de otro scouter sobre programas. Abre los programas marcados con 🔔.</div>` : ''}
+    ${cobertura}
+    <div class="panel" style="display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 12px"><button class="btn sec" data-ses-mes="-1" style="padding:4px 14px;min-height:0">‹</button>
+      <b id="ses-mes" style="min-width:160px;text-align:center;font-size:16px">${esc(evMesTxt(s.mes))}</b><button class="btn sec" data-ses-mes="1" style="padding:4px 14px;min-height:0">›</button>
+      <small style="color:var(--mut)">${orden.length} programa${orden.length === 1 ? '' : 's'}${s.mes !== hoy.slice(0, 7) ? ' · <a href="#" data-ses-mes="hoy">ir al mes actual</a>' : ''}</small></div>
+    ${orden.length ? orden.map(card).join('') : `<p class="empty">${s.list.length ? `No hay programas en ${esc(evMesTxt(s.mes))}.` : 'Aún no hay programas.'}</p>`}`;
+}
+
+function drawSesDetalle() {
+  const s = S.ses, r = s.list.find(x => x.id === s.abierta), d = r.data, est = sesAsisDe(r).estado, ed = s.puede && est === 'borrador', dis = ed ? '' : ' disabled', C = CATALOGO[s.sec];
+  const P = sesProg(d), ver = sesUltimaVersion(s, d.fecha), ofer = ver ? ver.final.filter(x => ['item', 'esp', 'adv'].includes(x.t)) : [];
+  const usados = new Set(P.bloques.map(b => b.k).filter(Boolean));
+  const as = d.asistencia || {}, cu = d.cuota || {}, disA = dis;
+  const cnt = c => s.miembros.filter(m => as[m.email.toLowerCase()] === c).length, sinMarcar = s.miembros.filter(m => !as[m.email.toLowerCase()]).length;
+  const total = s.miembros.reduce((a, m) => a + sesMonto(cu[m.email.toLowerCase()]), 0);
+  const fld = (lbl, inner, min) => `<div style="flex:1;min-width:${min || 150}px"><label class="lbl" style="font-size:12px">${lbl}</label>${inner}</div>`;
+  const ejeCiclo = sesEjeCiclo(s, d), segs = [['Siempre', SES_SEG_BASE]].concat(['Salida', 'Campamento', 'Servicio'].includes(d.tipo) ? [['En salidas, campamentos y servicios', SES_SEG_SALIDA]] : []);
+  const sp = (k, lbl, area, min) => fld(lbl, area ? `<textarea data-sp="${k}" rows="2"${dis}>${esc(P[k] || '')}</textarea>` : `<input type="text" data-sp="${k}" value="${esc(P[k] || '')}"${dis}>`, min);
+  const hrs = sesHoras(d), totMin = hrs.reduce((a, h) => a + h.dur, 0);
+  s.prev = []; const vistos = new Set(P.bloques.map(b => b.act.toLowerCase()));
+  s.list.filter(x => x.id !== r.id).sort((a, b) => (b.data.fecha || '').localeCompare(a.data.fecha || '')).forEach(x => ((x.data.prog && x.data.prog.bloques) || []).forEach(b => {
+    const n = (b.act || '').trim().toLowerCase(); if (n && !b.k && !vistos.has(n) && s.prev.length < 40) { vistos.add(n); s.prev.push(b); } }));
+  const bloque = (b, i) => `<div class="panel" data-bloque="${esc(b.id)}" style="margin:8px 0;padding:10px;border-left:4px solid ${b.k ? C.color : '#94a3b8'}">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <b data-bhora="${esc(b.id)}" style="min-width:92px;color:var(--p);font-size:13px">${esc(sesHoraTxt(hrs[i], b))}</b>
+        <input type="text" data-sb="act" data-b="${esc(b.id)}" value="${esc(b.act)}" placeholder="Actividad" style="flex:2;min-width:200px"${dis}>
+        <input type="number" data-sb="dur" data-b="${esc(b.id)}" min="0" step="5" value="${esc(b.dur)}" placeholder="min" style="width:92px;font:inherit;font-size:16px;padding:10px 11px;border:1px solid var(--bd);border-radius:10px;background:#fff"${dis}>
+        ${ed ? `<span style="white-space:nowrap"><button type="button" class="btn sec" data-sb-mv="${esc(b.id)}" data-dir="-1" style="padding:3px 9px;min-height:0">↑</button> <button type="button" class="btn sec" data-sb-mv="${esc(b.id)}" data-dir="1" style="padding:3px 9px;min-height:0">↓</button> <button type="button" class="btn sec" data-sb-del="${esc(b.id)}" style="padding:3px 9px;min-height:0;color:#b91c1c;border-color:#b91c1c">✕</button></span>` : ''}</div>
+      ${b.k ? '<small style="color:var(--mut)">📌 Del ciclo oficial: cuenta como cumplida para quien asista.</small>' : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        ${fld('Responsable', `<input type="text" data-sb="resp" data-b="${esc(b.id)}" value="${esc(b.resp)}"${dis}>`)}
+        ${fld('Objetivo', `<input type="text" data-sb="obj" data-b="${esc(b.id)}" value="${esc(b.obj)}"${dis}>`, 220)}
+        ${fld('Material', `<input type="text" data-sb="mat" data-b="${esc(b.id)}" value="${esc(b.mat)}"${dis}>`)}</div>
+      <div style="margin-top:6px"><label class="lbl" style="font-size:12px">Descripción / desarrollo (juegos, reglas, variantes)</label><textarea data-sb="desc" data-b="${esc(b.id)}" rows="3"${dis}>${esc(b.desc)}</textarea></div></div>`;
+  const rotulo = { item: '', esp: 'Especialidad: ', adv: 'Aventura: ' };
+  const agregar = ed ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
+      <select id="ses-add-sel" style="flex:1;min-width:230px;width:auto"><option value="libre">Bloque en blanco (actividad libre)</option>
+        ${ofer.length ? `<optgroup label="Del ciclo oficial v${ver.v}">${ofer.map(x => `<option value="of|${esc(x.k)}"${usados.has(x.k) ? ' disabled' : ''}>${rotulo[x.t] || ''}${esc(x.l)}${usados.has(x.k) ? ' (ya está)' : ''}</option>`).join('')}</optgroup>` : ''}
+        <optgroup label="Banco estándar">${sesBanco(s.sec).map((b, i) => `<option value="bk|${i}">${esc(b.act)}</option>`).join('')}</optgroup>
+        ${s.prev.length ? `<optgroup label="De programas anteriores">${s.prev.map((b, i) => `<option value="prev|${i}">${esc(b.act)}</option>`).join('')}</optgroup>` : ''}</select>
+      <button type="button" class="btn" data-sb-add="1" style="min-height:0;padding:7px 14px">＋ Agregar bloque</button>
+      ${P.bloques.length ? '' : '<button type="button" class="btn sec" data-sb-plantilla="1" style="min-height:0;padding:7px 14px">📋 Cargar la reunión estándar</button>'}</div>` : '';
+  const fila = m => { const em = m.email.toLowerCase(), a = as[em] || '', c = cu[em] || {};
+    return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--bd);padding:7px 0">
+      <div style="flex:1;min-width:150px"><b style="font-size:14px">${esc(m.nombre)}</b></div>
+      <div>${SES_ASIS.map(([k, l, col]) => `<button type="button" class="btn ${a === k ? '' : 'sec'}" data-sa="${esc(em)}" data-v="${k}"${disA} style="padding:4px 10px;min-height:0;font-size:12px;border-radius:999px;margin-right:3px;${a === k ? `background:${col};border-color:${col};color:#fff;` : ''}">${l}</button>`).join('')}</div>
+      <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+        <select data-scc="${esc(em)}"${disA} style="width:auto;padding:4px;font-size:12px"><option value="">Sin cuota</option><option${c.c === 'Cuota' ? ' selected' : ''}>Cuota</option><option${c.c === 'Otro' ? ' selected' : ''}>Otro</option></select>
+        ${c.c === 'Otro' ? `<input type="text" data-sco="${esc(em)}" value="${esc(c.o || '')}" placeholder="¿Qué?"${disA} style="width:110px;padding:4px;font-size:12px">` : ''}
+        ${c.c ? `<input type="number" min="0" step="1" data-scm="${esc(em)}" value="${c.m || ''}" placeholder="$"${disA} style="width:80px;padding:4px;font-size:12px">` : ''}</div></div>`; };
+  $('#ses-body').innerHTML = `
+    <div style="margin-bottom:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><button class="btn sec" data-ses-back="1" style="padding:7px 13px;min-height:0;font-size:13px">← Volver al Programa Semanal</button>
+      <span><button class="btn sec" data-ses-pdf="oficial" style="padding:7px 13px;min-height:0;font-size:13px" title="Formato oficial P6.3 de la ASMAC, rellenado">📄 PDF oficial (P6.3)</button> <button class="btn sec" data-ses-pdf="practico" style="padding:7px 13px;min-height:0;font-size:13px" title="Tabla minuto a minuto para usar durante la actividad">📋 Programa práctico</button></span>
+      <span id="ses-estado" style="font-size:12px;color:var(--mut);align-self:center"></span></div>
+    <div class="panel" style="border-left:5px solid ${C.color}">
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        ${fld('Fecha', `<input type="date" data-sf="fecha" value="${esc(d.fecha || '')}"${disA}>`)}
+        ${fld('Hora de inicio', `<input type="time" data-sf="hora" value="${esc(d.hora || '')}"${dis}>`)}
+        ${fld('Tipo', `<select data-sf="tipo"${disA}>${SES_TIPOS.map(t => `<option${(d.tipo || 'Reunión') === t ? ' selected' : ''}>${t}</option>`).join('')}</select>`)}
+        ${fld('Lugar', `<input type="text" data-sf="lugar" value="${esc(d.lugar || '')}"${dis}>`)}</div>
+      <div style="margin-top:10px"><label class="lbl" style="font-size:12px">ESTE PROGRAMA CONTRIBUYE PARA EL DESARROLLO DE LA PROGRESIÓN PERSONAL</label>
+        <div style="display:flex;gap:6px 18px;flex-wrap:wrap">${SES_CONTRIB.map(([k, l]) => `<label style="display:flex;gap:7px;align-items:center;font-size:14px"><input type="checkbox" data-scontrib="${k}"${P.contribuye.includes(k) ? ' checked' : ''}${dis} style="width:auto"> ${l}</label>`).join('')}</div></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
+        ${sp('responsable', 'Scouter responsable')}
+        ${ejeCiclo ? fld('Eje temático (del ciclo oficial vigente)', `<input type="text" value="${esc(ejeCiclo)}" disabled>`, 220) : sp('eje', 'Eje temático (aún no hay ciclo oficial: escríbelo)', false, 220)}</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">${sp('objetivo', 'Objetivo general', true, 220)}
+        ${fld('Materiales (se arman solos con el material de cada bloque)', `<div id="ses-mats" style="min-height:60px;padding:9px 11px;border:1px solid var(--bd);border-radius:10px;background:#f3f3f6;font-size:14px">${esc(sesMateriales(d)) || '<span style="color:var(--mut)">Escribe el “Material” en cada bloque y aparecerá aquí.</span>'}</div>`, 220)}</div>
+      <div style="margin-top:10px"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><label class="lbl" style="font-size:12px;margin:0">MEDIDAS DE SEGURIDAD <span style="font-weight:400">(marca las que se cumplen)</span></label>
+          ${ed ? '<button type="button" class="btn sec" data-sseg-all="1" style="padding:3px 11px;min-height:0;font-size:12px">✔ Marcar todas</button>' : ''}</div>
+        ${segs.map(([g, l]) => `<div style="font-size:11px;color:var(--mut);margin-top:6px;text-transform:uppercase">${g}</div>${l.map(x => `<label style="display:flex;gap:8px;align-items:flex-start;padding:2px 0;font-size:14px"><input type="checkbox" data-sseg="${esc(x)}"${P.seguridad.includes(x) ? ' checked' : ''}${dis} style="width:auto;margin-top:3px"> ${esc(x)}</label>`).join('')}`).join('')}
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">${sp('seguridadOtra', 'Otra medida (opcional)', false, 220)}${sp('anexos', 'Anexos / FAES', false, 220)}</div></div></div>
+    <div class="panel">${ed ? sesPendHtml(s, r) : ''}<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline"><b>Programa de la reunión</b>
+        <small id="ses-tot" style="color:var(--mut)">${P.bloques.length ? `Duración total: <b>${sesDurTxt(totMin)}</b>${hrs.length && hrs[0].ini != null ? ` · ${sesHm(hrs[0].ini)} a ${sesHm(hrs[hrs.length - 1].fin)}` : ' · captura la hora de inicio para ver los horarios'}` : ''}</small></div>
+      ${P.bloques.length ? P.bloques.map(bloque).join('') : '<p class="hint" style="margin:6px 0">Aún no hay bloques. Agrega actividades del ciclo oficial, del banco o libres, o carga la reunión estándar.</p>'}
+      ${agregar}</div>
+    <div class="panel"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><b>Validación del programa, la asistencia y la cuota</b>
+        ${ed && s.miembros.length ? '<button class="btn sec" data-sall="1" style="padding:5px 12px;min-height:0;font-size:12px">✔ Marcar a todos presentes</button>' : ''}</div>
+      ${sesAsisEstadoHtml(s, r)}<div id="ses-bit">${sesBitacoraHtml(s, r)}</div>
+      <div style="font-size:12px;color:var(--mut);margin:4px 0">Presentes ${cnt('P')} · Justificaron ${cnt('J')} · Faltaron ${cnt('A')} · Sin marcar ${sinMarcar} · <b>Cuota recaudada: ${dinero(total)}</b>. Una actividad del ciclo cuenta como cumplida para quien estuvo <b>presente</b>.</div>
+      ${s.miembros.length ? s.miembros.map(fila).join('') : '<p class="empty">No hay integrantes registrados en esta sección.</p>'}</div>
+    ${sesEvResumenHtml(s, r)}
+    <div class="panel"><b>Notas / observaciones</b><textarea data-sf="notas" rows="4" placeholder="Qué pasó, acuerdos, pendientes…"${dis}>${esc(d.notas || '')}</textarea></div>
+    ${ed ? '<div style="text-align:right"><button class="btn sec" data-ses-del="1" style="color:#b91c1c;border-color:#b91c1c">🗑 Eliminar programa</button></div>' : ''}`;
+  const b = $('#ses-body'); b.oninput = b.onchange = sesCampo;
+  if (!b._fo) { b._fo = 1; b.addEventListener('focusout', ev => { const s = S.ses; if (s && s.fechaPend && ev.target.dataset && ev.target.dataset.sf === 'fecha') setTimeout(() => { if (s.fechaPend && S.ses === s && s.abierta && $('#ses-body') === b) { s.fechaPend = false; const y = window.scrollY; drawSesDetalle(); window.scrollTo(0, y); } }, 250); }); }   // (onfocusout no existe como propiedad en los navegadores)
+  sesEstado();
+}
+// Actualiza las horas de cada bloque y el total sin redibujar la pantalla (para no perder el cursor mientras se escribe)
+function sesHorasDom() {
+  const s = S.ses, r = s && s.list.find(x => x.id === s.abierta); if (!r) return;
+  const d = r.data, P = sesProg(d), hrs = sesHoras(d), totMin = hrs.reduce((a, h) => a + h.dur, 0);
+  P.bloques.forEach((b, i) => { const el = document.querySelector(`[data-bhora="${b.id}"]`); if (el) el.textContent = sesHoraTxt(hrs[i], b); });
+  const mt = $('#ses-mats'); if (mt) mt.innerHTML = esc(sesMateriales(d)) || '<span style="color:var(--mut)">Escribe el “Material” en cada bloque y aparecerá aquí.</span>';
+  const t = $('#ses-tot'); if (t) t.innerHTML = P.bloques.length ? `Duración total: <b>${sesDurTxt(totMin)}</b>${hrs[0].ini != null ? ` · ${sesHm(hrs[0].ini)} a ${sesHm(hrs[hrs.length - 1].fin)}` : ' · captura la hora de inicio para ver los horarios'}` : '';
+}
+
+function sesEstado() {
+  const el = $('#ses-estado'), s = S.ses; if (!el || !s) return;
+  const r = s.list.find(x => x.id === s.abierta);
+  el.textContent = s.saving ? 'Guardando…' : s.err ? '⚠ ' + s.err : !s.puede ? '👁 Solo lectura' : (r && sesBloq(r)) ? '🔒 Bloqueado: ' + (sesAsisDe(r).estado === 'enviada' ? 'en validación' : 'validado') : (r && r.updated ? 'Guardado ✓ ' + consFecha(r.updated) : '');
+  el.style.color = s.err ? '#b91c1c' : 'var(--mut)';
+}
+
+function sesGuardar() { const s = S.ses; clearTimeout(s.t); s.t = setTimeout(() => { s.t = null; sesPersist(); }, 700); }
+async function sesPersist(rec) {
+  const s = S.ses; if (!s) return false;
+  if (s.t) { clearTimeout(s.t); s.t = null; }
+  const r = rec || s.list.find(x => x.id === s.abierta); if (!r) return false;
+  if (sesBloq(r) && !r.deleted) return true;   // en validación o validado no hay nada que guardar (todo está bloqueado)
+  if (!r.deleted && r.data) sesSincronizar(s, r.data);
+  while (s.saving) await new Promise(res => setTimeout(res, 80));
+  s.saving = true; sesEstado();
+  try {
+    const j = await API.secPut(s.sec, { id: r.id, type: 'sesion', data: r.data, baseUpdated: r.updated || 0, deleted: !!r.deleted }, CID);
+    if (j.conflict) { sesTomar(r, j.record); s.err = ''; toast('Otro scouter cambió este programa: se cargó su versión.', 4500); s.saving = false; drawSesiones(); return false; }
+    r.updated = j.record.updated; r.by = j.record.by; r.asis = j.record.asis; r.hist = j.record.hist; r.eval = j.record.eval; s.err = ''; sesBitDom();
+    if (r.deleted) s.list = s.list.filter(x => x.id !== r.id);
+  } catch (e) { s.err = 'No se pudo guardar: ' + e.message; }
+  s.saving = false; sesEstado();
+  return !s.err;
+}
+
+// Cambios en los campos del programa abierto
+function sesCampo(e) {
+  const s = S.ses, r = s && s.list.find(x => x.id === s.abierta), el = e.target; if (!r || !s.puede) return;
+  const d = r.data; let redibuja = false;
+  if (sesBloq(r)) return;   // en validación o validado: todo está bloqueado
+  if (el.dataset.sf === 'fecha') {   // se admite cualquier fecha (también pasadas). Al teclear, el navegador avisa en cada dígito del año: se ignoran los años incompletos y no se redibuja hasta salir del campo
+    if (e.type === 'change' && /^\d{4}-\d{2}-\d{2}$/.test(el.value) && +el.value.slice(0, 4) >= 2000) { d.fecha = el.value; s.fechaPend = true; s.mes = S.sesMes = el.value.slice(0, 7); } else return;
+  } else if (el.dataset.sf) { if (e.type === 'change' || el.tagName === 'TEXTAREA' || el.type === 'text') d[el.dataset.sf] = el.value; if (el.dataset.sf === 'hora') sesHorasDom(); if (el.dataset.sf === 'tipo') redibuja = true; }
+  else if (el.dataset.sp !== undefined) sesProg(d)[el.dataset.sp] = el.value;
+  else if (el.dataset.sb !== undefined) {
+    const b = sesProg(d).bloques.find(x => x.id === el.dataset.b); if (!b) return;
+    b[el.dataset.sb] = el.value;
+    if (el.dataset.sb === 'dur' || el.dataset.sb === 'mat') sesHorasDom();
+    if (el.dataset.sb === 'act' && b.k) sesSyncActs(d);
+  } else if (el.dataset.scontrib !== undefined) { const c = sesProg(d).contribuye, k = el.dataset.scontrib; if (el.checked && !c.includes(k)) c.push(k); if (!el.checked) sesProg(d).contribuye = c.filter(x => x !== k); }
+  else if (el.dataset.sseg !== undefined) { const g = sesProg(d).seguridad, k = el.dataset.sseg; if (el.checked && !g.includes(k)) g.push(k); if (!el.checked) sesProg(d).seguridad = g.filter(x => x !== k); }
+  else if (el.dataset.scc !== undefined) {
+    d.cuota = d.cuota || {};
+    if (!el.value) delete d.cuota[el.dataset.scc]; else d.cuota[el.dataset.scc] = { ...(d.cuota[el.dataset.scc] || {}), c: el.value };
+    redibuja = true;
+  } else if (el.dataset.sco !== undefined) { if (d.cuota && d.cuota[el.dataset.sco]) d.cuota[el.dataset.sco].o = el.value; }
+  else if (el.dataset.scm !== undefined) { if (d.cuota && d.cuota[el.dataset.scm]) { d.cuota[el.dataset.scm].m = Number(el.value) || 0; if (e.type === 'change') redibuja = true; } }
+  else return;
+  sesGuardar();
+  if (redibuja) { const y = window.scrollY; drawSesDetalle(); window.scrollTo(0, y); }
+}
+
+async function sesClick(e) {
+  const t = x => e.target.closest(x), s = S.ses;
+  const sec = t('[data-ses-sec]');
+  if (t('[data-ses-home]')) { if (s && s.t) await sesPersist(); S.sesAbierta = null; return viewHome(); }
+  if (sec) { if (s && s.t) await sesPersist(); S.sesSec = sec.dataset.sesSec; S.sesAbierta = null; S.sesMes = null; return viewProgramaSemanal(); }
+  if (!s || !$('#ses-body')) return;
+  const mm = t('[data-ses-mes]');
+  if (mm) { e.preventDefault(); s.mes = S.sesMes = mm.dataset.sesMes === 'hoy' ? isoLocal(new Date()).slice(0, 7) : mesMas(s.mes, Number(mm.dataset.sesMes)); return drawSesLista(); }
+  const open = t('[data-ses-open]');
+  if (open) {
+    if (s.todas) { S.sesSec = open.dataset.sesDe; S.sesAbierta = open.dataset.sesOpen; return viewProgramaSemanal(); }
+    s.abierta = S.sesAbierta = open.dataset.sesOpen; return drawSesiones();
+  }
+  if (t('[data-ses-back]')) { await sesPersist(); const ra = s.list.find(x => x.id === s.abierta); if (ra && ra.data.fecha) s.mes = S.sesMes = ra.data.fecha.slice(0, 7); s.abierta = S.sesAbierta = null; window.scrollTo(0, 0); return drawSesiones(); }
+  const pdfB = t('[data-ses-pdf]'); if (pdfB) return sesPdf(pdfB.dataset.sesPdf);
+  if (t('[data-ses-new]')) {
+    const r = { id: 'ses_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'sesion', sec: s.sec, updated: 0,
+      data: { fecha: proximoSabado(), tipo: 'Reunión', lugar: 'Local Scout', hora: '', acts: [], notas: '', asistencia: {}, cuota: {},
+        prog: { eje: '', objetivo: '', materiales: '', seguridad: [], anexos: '', responsable: '', contribuye: [], bloques: [] } } };
+    s.list.push(r); s.abierta = S.sesAbierta = r.id; s.mes = S.sesMes = r.data.fecha.slice(0, 7); drawSesiones(); window.scrollTo(0, 0); return sesPersist(r);
+  }
+  if (t('[data-ses-evaluar]')) { await sesPersist(); S.evalSec = s.sec; S.evalAbierta = s.abierta; return viewEvaluacion(); }
+  const r = s.list.find(x => x.id === s.abierta); if (!r || !s.puede) return;
+  const d = r.data, P = sesProg(d), a = t('[data-sa]'), redib = () => { const y = window.scrollY; drawSesDetalle(); window.scrollTo(0, y); };
+  const ac = t('[data-sacc]'); if (ac) return sesAcc(ac.dataset.sacc);
+  if (sesBloq(r)) return;
+  const reA = t('[data-sre-add]'), reN = t('[data-sre-no]');
+  if (reA) {
+    const p = sesPendientes(s.list, r).find(x => x.key === reA.dataset.sreAdd); if (!p) return;
+    const b = sesNuevoBloque({ k: p.b.k, t: p.b.t, e: p.b.e, act: p.b.act, dur: p.b.dur, resp: p.b.resp, obj: p.b.obj, desc: p.b.desc, mat: p.b.mat, reDe: p.key }), c = SES_CONTRIB_DE[b.t];
+    if (c && !P.contribuye.includes(c)) P.contribuye.push(c);
+    P.bloques.push(b); sesSyncActs(d); sesGuardar(); return redib();
+  }
+  if (reN) { P.noRe = (P.noRe || []).concat(reN.dataset.sreNo); sesGuardar(); return redib(); }
+  if (a) { d.asistencia = d.asistencia || {}; if (d.asistencia[a.dataset.sa] === a.dataset.v) delete d.asistencia[a.dataset.sa]; else d.asistencia[a.dataset.sa] = a.dataset.v; sesGuardar(); return redib(); }
+  if (t('[data-sall]')) { d.asistencia = d.asistencia || {}; s.miembros.forEach(m => { const em = m.email.toLowerCase(); if (!d.asistencia[em]) d.asistencia[em] = 'P'; }); sesGuardar(); return drawSesDetalle(); }
+  if (t('[data-sb-add]')) {
+    const v = $('#ses-add-sel').value, [tipo, ref] = v.split('|'); let b;
+    if (tipo === 'of') { const ver = sesUltimaVersion(s, d.fecha), x = ver && ver.final.find(y => y.k === ref); if (!x) return; b = sesNuevoBloque({ k: x.k, t: x.t, e: x.e || '', act: x.l }); const c = SES_CONTRIB_DE[x.t]; if (c && !P.contribuye.includes(c)) P.contribuye.push(c); }
+    else if (tipo === 'bk') { const x = sesBanco(s.sec)[+ref]; b = sesNuevoBloque({ act: x.act, dur: x.dur, resp: x.resp, obj: x.obj }); }
+    else if (tipo === 'prev') { const x = s.prev[+ref]; if (!x) return; b = sesNuevoBloque({ act: x.act, dur: x.dur, resp: x.resp, obj: x.obj, desc: x.desc, mat: x.mat }); }
+    else b = sesNuevoBloque({});
+    P.bloques.push(b); sesSyncActs(d); sesGuardar(); return redib();
+  }
+  if (t('[data-sb-plantilla]')) { sesBanco(s.sec).forEach(x => P.bloques.push(sesNuevoBloque({ act: x.act, dur: x.dur, resp: x.resp, obj: x.obj }))); sesGuardar(); return redib(); }
+  const mv = t('[data-sb-mv]');
+  if (mv) { const i = P.bloques.findIndex(b => b.id === mv.dataset.sbMv), j = i + Number(mv.dataset.dir); if (i < 0 || j < 0 || j >= P.bloques.length) return; [P.bloques[i], P.bloques[j]] = [P.bloques[j], P.bloques[i]]; sesGuardar(); return redib(); }
+  const bd = t('[data-sb-del]');
+  if (bd) { P.bloques = P.bloques.filter(b => b.id !== bd.dataset.sbDel); sesSyncActs(d); sesGuardar(); return redib(); }
+  if (t('[data-sseg-all]')) { const todas = [...SES_SEG_BASE, ...(['Salida', 'Campamento', 'Servicio'].includes(d.tipo) ? SES_SEG_SALIDA : [])]; P.seguridad = todas; sesGuardar(); return redib(); }
+  if (t('[data-ses-del]')) {
+    if (!confirm('¿Eliminar este programa con su asistencia y cuota? No se puede deshacer.')) return;
+    r.deleted = true; await sesPersist(r); s.abierta = S.sesAbierta = null; window.scrollTo(0, 0); return drawSesiones();
+  }
+}
+
+// ---- Calendario del joven: fecha, hora de inicio, tipo, lugar y eje temático. El horario y las actividades de cada sábado son una sorpresa ----
+const sesEjeJoven = r => (r.data && r.data.prog && r.data.prog.eje) || '';
+// Asistencia y cuota del joven: el servidor se las manda en 'mine'; el Clan recibe la sesión completa y se calcula aquí (solo cuando ya está validada)
+function sesMine(r, email) {
+  if (r.data.mine) return r.data.mine;
+  const em = String(email || '').toLowerCase(), ok = !!(r.asis && r.asis.estado === 'validada');
+  return ok ? { a: (r.data.asistencia || {})[em] || '', c: (r.data.cuota || {})[em] || null } : { a: '', c: null };
+}
+// El joven solo ve programas ya validados por los scouters (el servidor ya filtra a los de Manada, Tropa y Comunidad; el Clan recibe sus propios programas completos y se filtran aquí)
+const calVisibleJoven = r => !esClanJoven(me()) || !!(r.asis && r.asis.estado === 'validada');
+// Línea del inicio del joven (ocupa poco lugar; el detalle está en el calendario)
+function calendarioHomeHtml(rs) {
+  const hoy = isoLocal(new Date()), prox = rs.filter(r => r.type === 'sesion' && calVisibleJoven(r) && r.data && r.data.fecha && r.data.fecha >= hoy).sort((a, b) => a.data.fecha.localeCompare(b.data.fecha))[0];
+  return `<div class="panel" id="calendario-joven-link" style="padding:8px 14px;margin:6px 0;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+    <span style="font-size:14px">📅 <b>Calendario de mi sección</b> · ${prox ? `Próxima: ${esc(sesFechaTxt(prox.data.fecha))}${prox.data.hora ? ' · ' + esc(prox.data.hora) : ''}${prox.data.lugar ? ' · ' + esc(prox.data.lugar) : ''}${sesEjeJoven(prox) ? ' · Eje: ' + esc(sesEjeJoven(prox)) : ''}` : '<span style="color:var(--mut)">aún no hay actividades planeadas</span>'}</span>
+    <button class="btn sec" data-cal-joven="1" style="padding:5px 12px;min-height:0;font-size:13px">Ver calendario</button></div>`;
+}
+async function viewCalendarioJoven() {
+  setHeader(); app().className = 'wide';
+  const u = me();
+  app().innerHTML = `<div style="margin-bottom:10px"><button class="btn sec" id="cal-back" style="padding:7px 13px;min-height:0;font-size:13px">← Volver al inicio</button></div><div id="cal-joven"><p class="empty">Cargando el calendario…</p></div>`;
+  $('#cal-back').onclick = () => viewHome();
+  let rs = [];
+  try { rs = await API.secGet(u.seccion); } catch (e) { const el = $('#cal-joven'); if (el) el.innerHTML = `<p class="empty">No se pudo cargar el calendario: ${esc(e.message)}</p>`; return; }
+  const el = $('#cal-joven'); if (!el) return;
+  S.calAnio = null; S.calMeses = null;
+  el.innerHTML = calendarioJovenHtml(rs, u.seccion);
+  calPintar($('#cal-main'), rs.filter(r => r.type === 'sesion' && calVisibleJoven(r) && r.data && r.data.fecha).map(r => calDeSesion(u.seccion, r)), false);
+}
+function calendarioJovenHtml(rs, sec) {
+  return `<h2 style="margin:0 0 4px">📅 Calendario de ${esc(sec)}</h2><small style="color:var(--mut)">Cada sábado es una sorpresa: aquí solo ves la fecha, la hora de inicio, el tipo, el lugar y el eje temático.</small>
+    <div id="cal-main" style="margin-top:10px"></div>`;
 }
 
 // ---------------- ARRANQUE ----------------
+// ---------------- CATÁLOGO (solo lectura) ----------------
+// Datos en js/catalogo.js. Los jóvenes ven el de su sección; scouters y administradores pueden cambiar de sección.
+function viewCatalogo() {
+  setHeader(); app().className = 'wide';
+  const u = me(), esScouter = u.rol === 'scouter';
+  // el administrador (asignados "*") ve las 4 secciones; un scouter solo las que tiene asignadas
+  const isGlobal = u.asignados.indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com';
+  let secs = Object.keys(CATALOGO);
+  if (esScouter && !isGlobal) { const mias = secs.filter(s => u.asignados.includes(s)); secs = mias.length ? mias : secs.filter(s => s === u.seccion); }
+  if (!secs.length) secs = Object.keys(CATALOGO);
+  const sec = esScouter ? (secs.includes(S.catSec) ? S.catSec : (secs.includes(u.seccion) ? u.seccion : secs[0])) : (CATALOGO[u.seccion] ? u.seccion : secs[0]);
+  S.catSec = sec;
+  const C = CATALOGO[sec], V = C.vocab;
+  const fEje = S.catEje || 'all', fPlano = S.catPlano || 'all';
+  const pill = (attr, val, label, on, color) => `<button class="btn ${on ? '' : 'sec'}" ${attr}="${val}" style="padding:5px 11px;min-height:0;font-size:12px;border-radius:999px;${on && color ? `background:${color};border-color:${color};color:#fff;` : ''}">${esc(label)}</button>`;
+  const chip = (t, c) => `<span style="display:inline-block;background:${c || '#ece8fa'};color:#1f2328;border-radius:999px;padding:3px 10px;font-size:12px;margin:2px 4px 2px 0">${esc(t)}</span>`;
+  const ejeBy = id => C.ejes.find(e => e.id === id);
+  const acts = C.actividades.filter(a => (fEje === 'all' || a.eje === fEje) && (fPlano === 'all' || a.plano === fPlano));
+
+  const head = esScouter ? scouterTabBar('catalogo')
+    : `<div style="margin-bottom:10px"><button class="btn sec" id="cat-back" style="padding:7px 13px;min-height:0;font-size:13px">← Mis registros</button></div>`;
+  const secPills = esScouter && secs.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${secs.map(s => pill('data-cat-sec', s, s, s === sec, CATALOGO[s].color)).join('')}</div>` : '';
+
+  const ejesHtml = C.ejes.map(e => `
+    <div class="panel" style="margin:0;border-top:5px solid ${e.color}">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+        <h3 style="margin:0;font-size:16px">${esc(e.simbolo)}</h3><span class="badge" style="background:${e.color};color:#fff">${esc(e.nombre)}</span>
+      </div>
+      <p style="font-size:13px;color:var(--mut);margin:6px 0 8px"><b>${esc(V.competencia)}:</b> ${esc(e.competencia)}</p>
+      ${e.inter.map(i => `<div style="border-left:3px solid ${e.color};background:var(--bg);border-radius:0 8px 8px 0;padding:7px 10px;margin:6px 0;font-size:13px">
+        <b>${esc(V.intermedia)} ${i.n}</b> — ${esc(i.txt)}${i.saberes ? `<br><small style="color:var(--mut)">${esc(i.saberes)}</small>` : ''}
+        <div style="margin-top:5px">${CAT_NIVELES.map(n => `<span style="display:inline-block;border:1px solid ${e.color};border-radius:999px;padding:1px 8px;font-size:11px;margin-right:4px;color:#444">${n}</span>`).join('')}</div></div>`).join('')}
+      <div style="margin-top:8px;font-size:12px"><b>Especialidades:</b><br>${e.especialidades.map(x => chip(x, '#f1f5f9')).join('')}</div>
+      <div style="margin-top:6px;font-size:12px"><b>Aventura sugerida:</b> ${esc(e.aventuraSugerida)}</div>
+    </div>`).join('');
+
+  const actsHtml = acts.map(a => {
+    const e = ejeBy(a.eje);
+    return `<div style="border:1px solid var(--bd);border-left:5px solid ${e.color};border-radius:10px;padding:9px 12px;background:#fff">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline"><b style="font-size:14px">${esc(a.nombre)}</b>
+        <span>${chip(e.simbolo, e.color + '33')}${chip(CAT_PLANOS[a.plano])}${chip(V.intermedia + ' ' + a.inter)}</span></div>
+      <div style="font-size:13px;margin-top:4px">${esc(a.desc)}</div>
+      ${a.origen === 'usuario' ? '<small style="color:var(--mut)">Actividad sugerida por el grupo</small>' : ''}</div>`;
+  }).join('');
+
+  app().innerHTML = `
+    ${head}${secPills}
+    <div class="panel" style="border-top:5px solid ${C.color}">
+      <h2 style="margin:0">Guía de progresión de ${esc(C.nombre)}</h2>
+      <small style="color:var(--mut)">${esc(C.miembros)} · ${esc(C.edad)} · Solo lectura (borrador en revisión)</small>
+      <div style="margin-top:8px">${chip('Etapa: ' + V.etapa)}${chip('Competencia: ' + V.competencia)}${chip('Competencia intermedia: ' + V.intermedia)}${chip('Órgano: ' + V.organo)}</div>
+      <details style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Regla de progresión</summary>
+        <ul style="font-size:13px;margin:8px 0 0 18px;padding:0">${C.regla.map(r => `<li style="margin-bottom:3px">${esc(r)}</li>`).join('')}</ul></details>
+    </div>
+    <h3 style="margin:14px 0 8px">Ejes y avance inicial</h3>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">${ejesHtml}</div>
+    <div class="panel" style="margin-top:14px"><b>Aventuras en la Naturaleza</b>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px">
+        ${C.aventuras.map(a => `<div style="background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:8px 10px"><small style="color:var(--mut)">${esc(a.tipo)}</small><br><b>${esc(a.nombre)}</b></div>`).join('')}
+      </div></div>
+    <div class="panel"><b>Actividades sugeridas</b> <span class="badge">${acts.length} de ${C.actividades.length}</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 6px">${pill('data-cat-eje', 'all', 'Todos los ejes', fEje === 'all')}${C.ejes.map(e => pill('data-cat-eje', e.id, e.simbolo, fEje === e.id, e.color)).join('')}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${pill('data-cat-plano', 'all', 'Todos los planos', fPlano === 'all')}${Object.keys(CAT_PLANOS).map(p => pill('data-cat-plano', p, CAT_PLANOS[p], fPlano === p)).join('')}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px">${actsHtml || '<p class="empty">Sin actividades con ese filtro.</p>'}</div>
+    </div>`;
+
+  app().onclick = e => {
+    const s = e.target.closest('[data-cat-sec]'), j = e.target.closest('[data-cat-eje]'), p = e.target.closest('[data-cat-plano]');
+    if (s) { S.catSec = s.dataset.catSec; S.catEje = 'all'; S.catPlano = 'all'; viewCatalogo(); }
+    else if (j) { S.catEje = j.dataset.catEje; viewCatalogo(); }
+    else if (p) { S.catPlano = p.dataset.catPlano; viewCatalogo(); }
+  };
+  if (esScouter) bindTabBarEvents(); else { const b = $('#cat-back'); if (b) b.onclick = viewHome; }
+}
+
+
 function boot() {
   S.rec = null;
   API.load();
   const u = me();
   if (!u) return viewLogin();
-  if (u.rol === 'scouter') viewScouter(); else viewHome();
+  if (u.rol === 'scouter') viewScouterInicio(); else viewHome();
 }
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();

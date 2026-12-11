@@ -88,10 +88,10 @@ main.wide{max-width:1100px}
 .modal .acts .btn{flex:1}
 
 /* ---- Tema por sección ---- */
-body[data-sec=Manada]{--p:#b45309;--p2:#8a3f06;--lila:#fcd34d;--bg:#fff8e6;--bd:#f0dcae}
-body[data-sec=Tropa]{--p:#166534;--p2:#0f4a26;--lila:#86efac;--bg:#effaf1;--bd:#cfe6d4}
-body[data-sec=Comunidad]{--p:#1d4ed8;--p2:#1e3a8a;--lila:#93c5fd;--bg:#eff5ff;--bd:#cbd9f5}
-body[data-sec=Clan]{--p:#b91c1c;--p2:#7f1414;--lila:#fca5a5;--bg:#fff0f0;--bd:#f0cccc}
+body[data-sec=Manada]{--p:#b38a00;--p2:#876700;--lila:#f6c418;--bg:#fffdf2;--bd:#fde68a}
+body[data-sec=Tropa]{--p:#17833c;--p2:#0f5e2a;--lila:#86efac;--bg:#effaf2;--bd:#bbf7d0}
+body[data-sec=Comunidad]{--p:#1f5a95;--p2:#153d66;--lila:#93c5fd;--bg:#eff6ff;--bd:#bfdbfe}
+body[data-sec=Clan]{--p:#de211f;--p2:#a61513;--lila:#fca5a5;--bg:#fff1f1;--bd:#fecaca}
 .sec-banner{position:relative;overflow:hidden;border-radius:16px;background:var(--p);color:#fff;padding:14px 14px 10px;margin:4px 0 12px;min-height:96px}
 .sec-banner[style*="--bgimg"]{background:linear-gradient(rgba(10,50,25,.62),rgba(10,50,25,.78)),var(--bgimg) center/cover}
 .sb-txt{position:relative;z-index:1}.sb-txt small{opacity:.9}

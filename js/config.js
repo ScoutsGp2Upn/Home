@@ -11,6 +11,9 @@ window.CONFIG = {
     Clan:      'https://script.google.com/macros/s/AKfycbwfIy76T9fZPNUQotB6ZLn_rO8k_AvGT0K9Z9Edu8JTn-tJr1J4J6wJ3oZ21rQHkuq6eA/exec'
   },
 
+  // Dirección (Web app /exec) del 5.º script, el del GRUPO (Inventario y Finanzas, solo administradores). Se despliega con admin.me.gp2.uruapan@gmail.com; ver backend/CodeGrupo.gs
+  GRUPO_URL: 'https://script.google.com/macros/s/AKfycbwJBCx7_INqLNlLwN7aU1N5X_pgcn9nbUprEgBwAq2ESh4_RrA0qeaa-HFDAyuArzYQ/exec',
+
   // Fallback opcional si se usa un backend único centralizado
   API_URL: '',
 

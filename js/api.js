@@ -669,6 +669,92 @@ function calUnicos_(ev) {
     if (fallas.length === secs.length) throw new Error('No se pudo guardar la actividad. Revisa tu conexión e intenta de nuevo.');
     return { fallas };
   }
+  // Listado de membresía (CUM, vencimiento, nacimiento, teléfonos de adultos): solo un administrador; se guarda como registro 'membresia' en las 4 secciones (lo leen los scouters con secGet)
+  async function membresiaPut(data) {
+    const u = session && session.user || {};
+    if (u.rol !== 'scouter' || !(demoAsig(u.asignados).includes('*') || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com')) throw new Error('Solo los administradores pueden cargar el listado de membresía');
+    const src = (data && data.personas) || [];
+    if (!src.length || src.length > 600) throw new Error('El listado está vacío o es demasiado grande');
+    const secs = ['Manada', 'Tropa', 'Comunidad', 'Clan'], fallas = [];
+    for (const sec of secs) {
+      try {
+        if (isDemo()) {
+          const recs = demoSecRead(sec), i = recs.findIndex(x => x.id === 'membresia'), rec = { id: 'membresia', type: 'membresia', sec, updated: Date.now(), by: u.nombre || 'demo', data: { version: 1, generado: data.generado || '', personas: src } };
+          if (i >= 0) recs[i] = rec; else recs.push(rec);
+          localStorage.setItem(demoSecKey(sec), JSON.stringify(recs));
+        } else {
+          const url = getEndpointForSection(sec);
+          if (!url) throw new Error('Sin servidor configurado para ' + sec);
+          await call('membresiaPut', { sec, data: { generado: data.generado || '', personas: src } }, url);
+        }
+      } catch (e) { fallas.push(sec); }
+    }
+    if (fallas.length === secs.length) throw new Error('No se pudo guardar el listado. Revisa tu conexión e intenta de nuevo.');
+    return { fallas };
+  }
+  // ---- Inventario y Finanzas del Grupo: libros de movimientos en el Drive de la cuenta de administración (5.º Apps Script, CONFIG.GRUPO_URL) ----
+  // Cada movimiento lo captura un administrador (queda 'pending') y lo valida OTRO ('approved') o lo devuelve ('rejected'); con un solo administrador se aprueba al capturar.
+  const esAdminU = u => !!u && u.rol === 'scouter' && (demoAsig(u.asignados).includes('*') || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com');
+  const demoGrupoKey = doc => 'bs_demo_grupo_' + doc;
+  const demoGrupoRead = doc => { try { return JSON.parse(localStorage.getItem(demoGrupoKey(doc)) || '[]'); } catch (e) { return []; } };
+  const demoAdmins = () => Math.max(1, (CONFIG.DEMO_USERS || []).filter(esAdminU).length);
+  const grupoUrl = () => { const u = String(CONFIG.GRUPO_URL || '').trim(); if (!u) throw new Error('Falta la dirección del script del Grupo (GRUPO_URL en js/config.js)'); return u; };
+  async function grupoGet(doc) {
+    const u = session && session.user || {};
+    if (!esAdminU(u)) throw new Error('Solo los administradores pueden usar Inventario y Finanzas');
+    if (isDemo()) return { movs: demoGrupoRead(doc), admins: demoAdmins(), me: u.email };
+    const j = await call('grupoGet', { doc }, grupoUrl());
+    return { movs: j.movs || [], admins: j.admins || 1, me: j.me || u.email };
+  }
+  // op 'put' {mov} · 'del' {id} · 'review' {id, aprobar, nota}. Devuelve {mov?}
+  async function grupoMov(doc, op, p) {
+    const u = session && session.user || {};
+    if (!esAdminU(u)) throw new Error('Solo los administradores pueden usar Inventario y Finanzas');
+    if (!isDemo()) { const j = await call('grupoMov', { doc, op, byName: u.nombre || '', ...p }, grupoUrl()); return { mov: j.mov || null, n: j.n || 0 }; }
+    const movs = demoGrupoRead(doc), id = String((p.mov && p.mov.id) || p.id || ''), i = movs.findIndex(x => x.id === id), ex = i >= 0 ? movs[i] : null, now = Date.now();
+    if (op === 'putLote') {   // varios movimientos de una vez (carga inicial), con las mismas reglas que uno por uno
+      if (!/^[A-Za-z0-9_-]{3,40}$/.test(String(p.lote || '')) || !(p.movs || []).length || p.movs.length > 500) throw new Error('Lote no válido');
+      if (movs.some(x => x.lote === p.lote)) throw new Error('Ese lote ya fue cargado');
+      p.movs.forEach(m => {
+        if (!/^mv_[A-Za-z0-9_-]{4,40}$/.test(String(m.id || '')) || movs.some(x => x.id === m.id) || !m.tipo || !/^\d{4}-\d{2}-\d{2}$/.test(String(m.fecha || ''))) throw new Error('Movimiento no válido o repetido en el lote');
+        const o = { ...JSON.parse(JSON.stringify(m)), lote: p.lote, status: doc === 'equipo' || demoAdmins() <= 1 ? 'approved' : 'pending', ts: now, by: u.nombre || u.email, byEmail: u.email };
+        if (o.status === 'approved') o.rev = { by: o.by, byEmail: u.email, ts: now, auto: true };
+        movs.push(o);
+      });
+      localStorage.setItem(demoGrupoKey(doc), JSON.stringify(movs));
+      return { mov: null, n: p.movs.length };
+    }
+    if (op === 'reviewLote') {
+      let n = 0, propios = 0;
+      movs.forEach(x => {
+        if (x.lote !== p.lote || x.status !== 'pending') return;
+        if (x.byEmail === u.email) { propios++; return; }
+        x.status = p.aprobar === true ? 'approved' : 'rejected'; x.rev = { by: u.nombre || u.email, byEmail: u.email, ts: now, nota: String(p.nota || '').slice(0, 200) }; n++;
+      });
+      if (!n) throw new Error(propios ? 'Lo debe validar otro administrador' : 'No hay movimientos pendientes en ese lote');
+      localStorage.setItem(demoGrupoKey(doc), JSON.stringify(movs));
+      return { mov: null, n };
+    }
+    if (!/^mv_[A-Za-z0-9_-]{4,40}$/.test(id)) throw new Error('Movimiento no válido');
+    let out = null;
+    if (op === 'put') {
+      if (ex) throw new Error('Ese movimiento ya existe');
+      if (!p.mov || !p.mov.tipo || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.mov.fecha || ''))) throw new Error('Movimiento no válido');
+      out = { ...JSON.parse(JSON.stringify(p.mov)), status: doc === 'equipo' || demoAdmins() <= 1 ? 'approved' : 'pending', ts: now, by: u.nombre || u.email, byEmail: u.email };
+      if (out.status === 'approved') out.rev = { by: out.by, byEmail: u.email, ts: now, auto: true };
+      movs.push(out);
+    } else {
+      if (!ex) throw new Error('El movimiento no existe');
+      if (ex.status !== 'pending') throw new Error('Ese movimiento ya fue ' + (ex.status === 'approved' ? 'aprobado' : 'devuelto'));
+      if (op === 'del') { if (ex.byEmail !== u.email) throw new Error('Solo quien lo capturó puede retirarlo'); movs.splice(i, 1); }
+      else if (op === 'review') {
+        if (ex.byEmail === u.email) throw new Error('Lo debe validar otro administrador');
+        ex.status = p.aprobar === true ? 'approved' : 'rejected'; ex.rev = { by: u.nombre || u.email, byEmail: u.email, ts: now, nota: String(p.nota || '').slice(0, 200) }; out = ex;
+      } else throw new Error('Operación no válida');
+    }
+    localStorage.setItem(demoGrupoKey(doc), JSON.stringify(movs));
+    return { mov: out };
+  }
   // Devuelve {record}, {conflict:true, record} si otro scouter lo cambió antes, o {locked:true, by} si otro scouter lo está editando ahora
   async function secPut(sec, record, cid) {
     if (isDemo()) {   // mismas reglas que el servidor
@@ -802,7 +888,18 @@ function calUnicos_(ev) {
         seccion: userData.seccion || '',
         asignados: userData.asignados || ''
       };
-      (CONFIG.DEMO_USERS = CONFIG.DEMO_USERS || []).push(u);
+      const lista = (CONFIG.DEMO_USERS = CONFIG.DEMO_USERS || []), i = lista.findIndex(x => x.email === u.email || x.email === String(userData.old_email || '').toLowerCase());
+      if (i >= 0) {   // igual que el servidor: si ya existe se actualiza y solo cambia lo que viene en la petición
+        const x = lista[i], p = userData;
+        x.email = u.email; x.nombre = u.nombre; x.rol = u.rol; x.seccion = u.seccion;
+        if (p.fecha_nac) x.fecha_nac = u.fecha_nac;
+        if (p.cum) x.cum = u.cum;
+        if (p.asignados) x.asignados = u.asignados;
+        if (p.ingreso !== undefined) x.ingreso = u.ingreso;
+        if (p.vence !== undefined) x.vence = u.vence;
+        return { ok: true, user: x };
+      }
+      lista.push(u);
       return { ok: true, user: u };
     }
     const endpoints = getActiveEndpoints();
@@ -843,5 +940,5 @@ function calUnicos_(ev) {
     return { ok: true };
   }
 
-  return { isDemo, load, login, logout, setPassword, pendingUser, cancelSetup, sync, saveRecord, localRecords, putPhoto, getPhoto, uploadPdf, scouts, scoutRecords, secGet, calPublico, grupoEvento, secPut, secReview, sesAccion, secLock, secEscribe, secEscribeSes, updateScoutRecord, deleteScoutRecord, resetPass, copyRecord, addUser, deleteUser, setUserStatus, get session() { return session; } };
+  return { isDemo, load, login, logout, setPassword, pendingUser, cancelSetup, sync, saveRecord, localRecords, putPhoto, getPhoto, uploadPdf, scouts, scoutRecords, secGet, calPublico, grupoEvento, membresiaPut, grupoGet, grupoMov, secPut, secReview, sesAccion, secLock, secEscribe, secEscribeSes, updateScoutRecord, deleteScoutRecord, resetPass, copyRecord, addUser, deleteUser, setUserStatus, get session() { return session; } };
 })();

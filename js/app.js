@@ -175,7 +175,7 @@ async function refreshList() {
 function homeClick(recs) {
   return async e => {
     if (e.target.closest('[data-cal-joven]')) return viewCalendarioJoven();
-    if (e.target.closest('[data-ses-clan]')) { S.sesSec = 'Clan'; S.sesAbierta = null; return viewProgramaSemanal(); }
+    if (e.target.closest('[data-ses-clan]')) { S.sesSec = 'Clan'; S.sesAbierta = null; S.sesModo = 'programa'; return viewProgramaSemanal(); }
     const n = e.target.closest('[data-new]'), o = e.target.closest('[data-open]');
     if (n) {
       if (n.dataset.lock) return toast('Primero llena tu ciclo: elige tus actividades en “Ciclo de programa”.', 3500);
@@ -207,15 +207,18 @@ const SC_INFO = {
   ciclos: ['🔄 Ciclos de Programa', 'Planes de ciclo de los jóvenes consolidados', '#0f766e'],
   consolidacion: ['🧮 Consolidación ciclos', 'Arma y aprueba el ciclo oficial de la sección', '#6d28d9'],
   programa: ['📋 Programa Semanal', 'Programa de cada reunión, asistencia y cuotas', '#1d4ed8'],
+  aviso: ['✈ Aviso de salida', 'Excursiones, campamentos y otras salidas: participantes, transporte y croquis', '#0e7490'],
   evaluacion: ['⭐ Evaluación', 'Evalúa cómo salió cada programa', '#b45309'],
   informes: ['📊 Informes Mensuales', 'Informe del mes, finanzas y consolidado', '#be185d'],
+  inventario: ['📦 Inventario', 'Insignias y distintivos (existencias, compras y conteos) e Inventario físico (casas de campaña, estufetas… con su estado y a cargo de quién están). Solo administradores', '#a16207'],
+  finanzas: ['💰 Finanzas', 'Cuotas de membresía, ingresos, gastos y saldo del Grupo (cobro, becas, adeudos). Solo administradores', '#047857'],
   catalogo: ['📚 Guía de progresión', 'Actividades, especialidades e insignias por sección', '#15803d'],
   calendario: ['📅 Calendario', 'Reuniones, salidas y campamentos por mes', '#0369a1']
 };
 function scouterTabs() {
   const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
-  const ids = isGlobal ? ['membresia', 'ciclos', 'consolidacion', 'programa', 'evaluacion', 'informes', 'catalogo', 'calendario']
-    : ['membresia', 'programa', 'evaluacion', 'informes', 'consolidacion', 'catalogo', 'calendario'];
+  const ids = isGlobal ? ['membresia', 'ciclos', 'consolidacion', 'programa', 'aviso', 'evaluacion', 'informes', 'inventario', 'finanzas', 'catalogo', 'calendario']
+    : ['membresia', 'programa', 'aviso', 'evaluacion', 'informes', 'consolidacion', 'catalogo', 'calendario'];
   return ids.map(id => ({ id, label: SC_INFO[id][0], sub: SC_INFO[id][1], color: SC_INFO[id][2] }));
 }
 
@@ -239,11 +242,14 @@ function bindTabBarEvents() {
       if (tab === 'inicio') viewScouterInicio();
       else if (tab === 'membresia') viewScouter();
       else if (tab === 'ciclos') viewCiclosConsolidados();
-      else if (tab === 'programa') viewProgramaSemanal();
+      else if (tab === 'programa') { S.sesModo = 'programa'; viewProgramaSemanal(); }
+      else if (tab === 'aviso') { S.sesModo = 'aviso'; S.sesAbierta = null; viewProgramaSemanal(); }
       else if (tab === 'evaluacion') viewEvaluacion();
       else if (tab === 'catalogo') viewCatalogo();
       else if (tab === 'consolidacion') viewConsolidacion();
       else if (tab === 'informes') viewInformesMensuales();
+      else if (tab === 'inventario') viewInventario();
+      else if (tab === 'finanzas') viewFinanzas();
       else if (tab === 'calendario') viewCalendario();
     };
   });
@@ -282,6 +288,12 @@ async function scAvisos(u) {
     const { isGlobal } = sesSecciones(u), m = (await API.scouts()).filter(x => x.rol !== 'scouter' && x.rol !== 'inactivo' && (isGlobal || secs.includes(x.seccion || '')));
     poner('membresia', pl(m.length, 'integrante activo', 'integrantes activos'));
   } catch (e) { /* sin avisos de membresía */ }
+  if (document.getElementById('av-finanzas')) {
+    try { const g = await API.grupoGet('finanzas'), n = g.movs.filter(m => m.status === 'pending' && m.byEmail !== g.me).length; poner('finanzas', n ? pl(n, 'movimiento por validar', 'movimientos por validar') : ''); } catch (e) { /* sin avisos de finanzas */ }
+  }
+  if (document.getElementById('av-inventario')) {
+    try { const g = await API.grupoGet('inventario'), n = g.movs.filter(m => m.status === 'pending' && m.byEmail !== g.me).length; poner('inventario', n ? pl(n, 'movimiento por validar', 'movimientos por validar') : ''); } catch (e) { /* sin avisos de inventario */ }
+  }
 }
 
 function filterScouts(list) {
@@ -289,7 +301,9 @@ function filterScouts(list) {
   const sec = S.secFilter || 'all';
   return list.filter(s => {
     const isInactive = s.rol === 'inactivo';
-    if (sec === 'inactivo') {
+    if (sec === 'adultos') {
+      if (isInactive || s.rol !== 'scouter') return false;
+    } else if (sec === 'inactivo') {
       if (!isInactive) return false;
     } else if (sec !== 'all') {
       if (isInactive) return false;
@@ -346,6 +360,7 @@ async function viewScouter() {
   const countComunidad = activeScouts.filter(s => (s.seccion || '').toLowerCase() === 'comunidad').length;
   const countClan = activeScouts.filter(s => (s.seccion || '').toLowerCase() === 'clan').length;
   const countInac = cached.filter(s => s.rol === 'inactivo').length;
+  const countAdultos = activeScouts.filter(s => s.rol === 'scouter').length;
 
   app().innerHTML = `
     ${scouterTabBar('membresia')}
@@ -353,6 +368,7 @@ async function viewScouter() {
       <h2 style="margin:0">Membresía e Integrantes</h2>
       <div style="display:flex;gap:6px">
         <button class="btn sec" id="btnRefreshScouts" style="padding:8px 12px;font-size:14px" title="Recargar lista">🔄</button>
+        ${isGlobal ? '<button class="btn sec" id="btnMembresia" style="padding:8px 12px;font-size:14px" title="Carga el archivo membresia.json (CUM, vencimientos, fechas de nacimiento y teléfonos) para los avisos de salida">📥 Cargar listado de membresía</button><input type="file" id="fileMembresia" accept=".json,application/json" style="display:none">' : ''}
         <button class="btn" id="btnAddUser" style="padding:8px 14px;font-size:14px">➕ Registrar integrante</button>
       </div>
     </div>
@@ -370,6 +386,7 @@ async function viewScouter() {
         <button class="btn ${S.secFilter === 'Tropa' ? '' : 'sec'}" data-sec-filter="Tropa" style="padding:4px 10px;font-size:12px;border-radius:14px">⚜️ Tropa (${countTropa})</button>
         <button class="btn ${S.secFilter === 'Comunidad' ? '' : 'sec'}" data-sec-filter="Comunidad" style="padding:4px 10px;font-size:12px;border-radius:14px">🧭 Comunidad (${countComunidad})</button>
         <button class="btn ${S.secFilter === 'Clan' ? '' : 'sec'}" data-sec-filter="Clan" style="padding:4px 10px;font-size:12px;border-radius:14px">🏕️ Clan (${countClan})</button>
+        <button class="btn ${S.secFilter === 'adultos' ? '' : 'sec'}" data-sec-filter="adultos" style="padding:4px 10px;font-size:12px;border-radius:14px">👤 Adultos (${countAdultos})</button>
         <button class="btn ${S.secFilter === 'inactivo' ? '' : 'sec'}" data-sec-filter="inactivo" style="padding:4px 10px;font-size:12px;border-radius:14px;color:#64748b">⏸️ Inactivos (${countInac})</button>
       </div>
     ` : ''}
@@ -395,6 +412,8 @@ async function viewScouter() {
 
   const btnAdd = $('#btnAddUser');
   if (btnAdd) btnAdd.onclick = () => userModal();
+  const btnMem = $('#btnMembresia'), fileMem = $('#fileMembresia');
+  if (btnMem && fileMem) { btnMem.onclick = () => fileMem.click(); fileMem.onchange = async () => { const f = fileMem.files && fileMem.files[0]; fileMem.value = ''; if (f) { await membresiaImportar(f); loadScouts(true); } }; }
   const btnRef = $('#btnRefreshScouts');
   if (btnRef) btnRef.onclick = () => loadScouts(true);
 
@@ -1927,10 +1946,12 @@ async function viewProgramaSemanal() {
   if (S.ses && S.ses.t) await sesPersist();
   setHeader(); app().className = 'wide';
   const u = me(), cj = esClanJoven(u), { secs, isGlobal } = cj ? { secs: ['Clan'], isGlobal: false } : sesSecciones(u), opts = isGlobal ? [...secs, 'Todas'] : secs;
+  if (cj || !avPuedeVer()) S.sesModo = 'programa';
+  const modoAv = S.sesModo === 'aviso';
   const sec = opts.includes(S.sesSec) ? S.sesSec : (isGlobal ? 'Todas' : (secs.includes(u.seccion) ? u.seccion : secs[0]));
   S.sesSec = sec;
   const pill = x => `<button class="btn ${x === sec ? '' : 'sec'}" data-ses-sec="${x}" style="padding:5px 11px;min-height:0;font-size:12px;border-radius:999px;${x === sec && CATALOGO[x] ? `background:${CATALOGO[x].color};border-color:${CATALOGO[x].color};color:#fff;` : ''}">${x === 'Todas' ? '🗂 Todas (agenda unificada)' : esc(x)}</button>`;
-  app().innerHTML = `${cj ? '<div style="margin-bottom:10px"><button class="btn sec" data-ses-home="1" style="padding:7px 13px;min-height:0;font-size:13px">← Volver al inicio</button></div>' : scouterTabBar('programa')}${opts.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${opts.map(pill).join('')}</div>` : ''}<div id="ses-body"><p class="empty">Cargando el programa…</p></div>`;
+  app().innerHTML = `${cj ? '<div style="margin-bottom:10px"><button class="btn sec" data-ses-home="1" style="padding:7px 13px;min-height:0;font-size:13px">← Volver al inicio</button></div>' : scouterTabBar(modoAv ? 'aviso' : 'programa')}${opts.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${opts.map(pill).join('')}</div>` : ''}<div id="ses-body"><p class="empty">${modoAv ? 'Cargando los avisos de salida…' : 'Cargando el programa…'}</p></div>`;
   if (!cj) bindTabBarEvents();
   app().onclick = sesClick;
   const lista = sec === 'Todas' ? secs : [sec];
@@ -1942,6 +1963,7 @@ async function viewProgramaSemanal() {
     ofs: sec === 'Todas' ? [] : cargas[0].rs.filter(r => r.type === 'cicloOficial'), miembros: [], abierta: S.sesAbierta || null };
   if (cj) ses.miembros = ((cargas[0].rs.find(r => r.type === 'miembros') || {}).data || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
   else if (sec !== 'Todas') {
+    ses.dir = (((cargas[0].rs.find(r => r.type === 'membresia') || {}).data) || {}).personas || [];   // listado de membresía (CUM, vencimientos, teléfonos) que carga el administrador
     try { const todos = await pSc; ses.todos = todos; ses.miembros = todos.filter(m => m.email && m.rol !== 'scouter' && m.rol !== 'inactivo' && (m.seccion || '') === sec).sort((a, b) => a.nombre.localeCompare(b.nombre)); }
     catch (e) { ses.err = (ses.err ? ses.err + ' · ' : '') + 'No se pudo leer la lista de integrantes: ' + e.message; }
   }
@@ -1951,7 +1973,7 @@ async function viewProgramaSemanal() {
 
 function drawSesiones() {
   const s = S.ses; if (!s || !$('#ses-body')) return;
-  if (s.abierta && s.list.some(r => r.id === s.abierta)) drawSesDetalle(); else { s.abierta = S.sesAbierta = null; drawSesLista(); }
+  if (s.abierta && s.list.some(r => r.id === s.abierta)) { if (S.sesModo === 'aviso') drawAvisoDetalle(); else drawSesDetalle(); } else { s.abierta = S.sesAbierta = null; drawSesLista(); }
 }
 
 function sesUltimaVersion(s, fecha) { const of = ofVigente(s.ofs, fecha), v = of && of.data && of.data.versiones; return v && v.length ? v[v.length - 1] : null; }
@@ -1962,6 +1984,7 @@ function sesMesDefault(list) {
   return (prox || f[f.length - 1] || hoy).slice(0, 7);
 }
 function drawSesLista() {
+  if (S.sesModo === 'aviso') return drawAvisoLista();
   const s = S.ses, body = $('#ses-body'), hoy = isoLocal(new Date());
   if (!s.mes || !/^\d{4}-\d{2}$/.test(s.mes)) s.mes = /^\d{4}-\d{2}$/.test(S.sesMes || '') ? S.sesMes : sesMesDefault(s.list);
   S.sesMes = s.mes;
@@ -2064,7 +2087,7 @@ function drawSesDetalle() {
         <small id="ses-tot" style="color:var(--mut)">${P.bloques.length ? `Duración total: <b>${sesDurTxt(totMin)}</b>${hrs.length && hrs[0].ini != null ? ` · ${sesHm(hrs[0].ini)} a ${sesHm(hrs[hrs.length - 1].fin)}` : ' · captura la hora de inicio para ver los horarios'}` : ''}</small></div>
       ${P.bloques.length ? P.bloques.map(bloque).join('') : '<p class="hint" style="margin:6px 0">Aún no hay bloques. Agrega actividades del ciclo oficial, del banco o libres, o carga la reunión estándar.</p>'}
       ${agregar}</div>
-    ${avHtml(s, r)}
+    ${avCard(s, r)}
     <div class="panel"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><b>Validación del programa, la asistencia y la cuota</b>
         ${ed && s.miembros.length ? '<button class="btn sec" data-sall="1" style="padding:5px 12px;min-height:0;font-size:12px">✔ Marcar a todos presentes</button>' : ''}</div>
       ${sesAsisEstadoHtml(s, r)}<div id="ses-bit">${sesBitacoraHtml(s, r)}</div>
@@ -2121,7 +2144,7 @@ function sesCampo(e) {
   if (el.dataset.sf === 'fecha') {   // se admite cualquier fecha (también pasadas). Al teclear, el navegador avisa en cada dígito del año: se ignoran los años incompletos y no se redibuja hasta salir del campo
     if (e.type === 'change' && /^\d{4}-\d{2}-\d{2}$/.test(el.value) && +el.value.slice(0, 4) >= 2000) { d.fecha = el.value; s.fechaPend = true; s.mes = S.sesMes = el.value.slice(0, 7); } else return;
   } else if (el.dataset.sf) { if (e.type === 'change' || el.tagName === 'TEXTAREA' || el.type === 'text') d[el.dataset.sf] = el.value; if (el.dataset.sf === 'hora') sesHorasDom(); if (el.dataset.sf === 'tipo') redibuja = true;
-    if (el.dataset.sf === 'lugar' && e.type === 'change' && avPuedeVer()) setTimeout(() => { if (S.ses === s && s.abierta === r.id && $('#ses-body') && avFuera(r.data) !== !!document.querySelector('[data-av=nombre]')) avRedib(); }, 250); }   // al sacar la actividad del local aparece (o se oculta) el aviso de salida; con retraso para no perder el click que provocó salir del campo
+    if (el.dataset.sf === 'lugar' && e.type === 'change' && avPuedeVer()) setTimeout(() => { if (S.ses === s && s.abierta === r.id && $('#ses-body') && avFuera(r.data) !== !!document.querySelector('[data-av=fuera]:checked')) avRedib(); }, 250); }   // al sacar la actividad del local aparece (o se oculta) el aviso de salida; con retraso para no perder el click que provocó salir del campo
   else if (el.dataset.sp !== undefined) sesProg(d)[el.dataset.sp] = el.value;
   else if (el.dataset.sb !== undefined) {
     const b = sesProg(d).bloques.find(x => x.id === el.dataset.b); if (!b) return;
@@ -2156,10 +2179,13 @@ async function sesClick(e) {
   }
   if (t('[data-ses-back]')) { await sesPersist(); const ra = s.list.find(x => x.id === s.abierta); if (ra && ra.data.fecha) s.mes = S.sesMes = ra.data.fecha.slice(0, 7); s.abierta = S.sesAbierta = null; window.scrollTo(0, 0); return drawSesiones(); }
   const pdfB = t('[data-ses-pdf]'); if (pdfB) return sesPdf(pdfB.dataset.sesPdf);
+  const goB = t('[data-av-go]'); if (goB) return avIr(goB.dataset.avGo);
   if (t('[data-ses-new]')) {
+    const av = S.sesModo === 'aviso';
     const r = { id: 'ses_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'sesion', sec: s.sec, updated: 0,
-      data: { fecha: proximoSabado(), tipo: 'Reunión', lugar: 'Local Scout', hora: '', acts: [], notas: '', asistencia: {}, cuota: {},
+      data: { fecha: proximoSabado(), tipo: av ? 'Salida' : 'Reunión', lugar: av ? '' : 'Local Scout', hora: '', acts: [], notas: '', asistencia: {}, cuota: {},
         prog: { eje: '', objetivo: '', materiales: '', seguridad: [], anexos: '', responsable: '', contribuye: [], bloques: [] } } };
+    if (av) r.data.aviso = { fuera: true };
     s.list.push(r); s.abierta = S.sesAbierta = r.id; s.mes = S.sesMes = r.data.fecha.slice(0, 7); drawSesiones(); window.scrollTo(0, 0); return sesPersist(r);
   }
   if (t('[data-ses-evaluar]')) { await sesPersist(); S.evalSec = s.sec; S.evalAbierta = s.abierta; return viewEvaluacion(); }

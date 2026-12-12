@@ -154,7 +154,7 @@ async function evClick(e) {
   const cu = t('[data-ev-mes]'); if (cu) { v.mes = S.evalMes = mesMas(v.mes, Number(cu.dataset.evMes)); v.cuat = cuatIni(v.mes); return drawEvaluacion(); }
   const op = t('[data-ev-open]'); if (op) { v.abierta = S.evalAbierta = op.dataset.evOpen; v.borr = null; window.scrollTo(0, 0); return drawEvaluacion(); }
   if (t('[data-ev-back]')) { v.abierta = S.evalAbierta = null; v.borr = null; window.scrollTo(0, 0); return drawEvaluacion(); }
-  if (t('[data-ev-prog]')) { S.sesSec = v.sec; S.sesAbierta = v.abierta; return viewProgramaSemanal(); }
+  if (t('[data-ev-prog]')) { S.sesSec = v.sec; S.sesAbierta = v.abierta; S.sesModo = 'programa'; return viewProgramaSemanal(); }
   const rb = t('[data-ev-r]');
   if (rb && v.borr) {
     const it = v.borr.items[rb.dataset.b] = v.borr.items[rb.dataset.b] || {};

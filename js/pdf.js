@@ -870,6 +870,57 @@ const PDFGen = (() => {
 
 
 
+  // ---------- Documento de tablas del grupo (Inventario y Finanzas) ----------
+  // info = { titulo, grupo, fecha, intro (texto), secciones:[{ h (encabezado), texto?, cols:[[título, ancho]], filas:[[...]], right:[índices alineados a la derecha], pie? (texto en negritas) }] }
+  async function pdfTablas(info) {
+    const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const W = 612, H = 792, M = 36, CW = W - 2 * M, SZ = 9, LH = 12, col = rgb(.23, .11, .54), gris = rgb(.75, .75, .75);
+    const pages = []; let page, y;
+    const newPage = first => {
+      page = doc.addPage([W, H]); pages.push(page); y = H - M;
+      if (first) {
+        page.drawText(clean(info.titulo), { x: M, y: y - 18, size: 20, font: bold, color: col }); y -= 28;
+        page.drawText(clean(info.grupo || ''), { x: M, y: y - 11, size: 11, font: bold }); y -= 16;
+        page.drawText(clean(info.fecha || ''), { x: M, y: y - 9, size: 9, font, color: rgb(.35, .35, .35) }); y -= 14;
+      } else { page.drawText(clean(info.titulo + ' (continuación)'), { x: M, y: y - 10, size: 9, font: bold, color: col }); y -= 22; }
+    };
+    const need = h => { if (y - h < M + 24) newPage(false); };
+    const h2 = t => { need(44); y -= 6; page.drawRectangle({ x: M, y: y - 16, width: CW, height: 16, color: col }); page.drawText(clean(t), { x: M + 5, y: y - 12, size: 10, font: bold, color: rgb(1, 1, 1) }); y -= 24; };
+    const para = (t, o = {}) => { wrap(t, o.b ? bold : font, o.size || SZ, CW - 4).forEach(l => { need(LH); page.drawText(l, { x: M + 2, y: y - 10, size: o.size || SZ, font: o.b ? bold : font, color: o.c }); y -= LH; }); };
+    const table = (cols, rows, right) => {
+      const tw = cols.reduce((a, c) => a + c[1], 0), sc = CW / tw, cs = cols.map(c => [c[0], c[1] * sc]);
+      const cell = (txt, x, w, yy, f, size, r) => { const t = clean(txt), tx = r ? x + w - 4 - f.widthOfTextAtSize(t, size) : x + 3; page.drawText(t, { x: tx, y: yy, size, font: f }); };
+      const head = () => { need(30); let x = M; page.drawRectangle({ x: M, y: y - 14, width: CW, height: 14, color: rgb(.93, .94, .96) }); cs.forEach(([h, w], i) => { cell(h, x, w, y - 10, bold, 8, (right || []).includes(i)); x += w; }); y -= 14; };
+      head();
+      rows.forEach(r => {
+        const L = r.map((t, i) => wrap(String(t == null ? '' : t), font, SZ - .5, cs[i][1] - 7)), n = Math.max(1, ...L.map(a => a.length)), h = n * 10.5 + 5;
+        if (y - h < M + 24) { newPage(false); head(); }
+        let x = M; cs.forEach(([, w], i) => { L[i].forEach((ln, k) => { if (ln) cell(ln, x, w, y - 9 - k * 10.5, font, SZ - .5, (right || []).includes(i)); }); x += w; });
+        page.drawLine({ start: { x: M, y: y - h }, end: { x: W - M, y: y - h }, thickness: .4, color: gris }); y -= h;
+      });
+      y -= 4;
+    };
+    newPage(true);
+    if (info.intro) para(info.intro, { size: 9, c: rgb(.3, .3, .3) });
+    (info.secciones || []).forEach(s => {
+      h2(s.h);
+      if (s.texto) para(s.texto, { size: 9, c: rgb(.3, .3, .3) });
+      if ((s.filas || []).length) table(s.cols, s.filas, s.right);
+      if (s.pie) para(s.pie, { b: true });
+    });
+    pages.forEach((pg, i) => pg.drawText(clean(`Página ${i + 1} de ${pages.length}  -  Descubriendo mi sección`), { x: W / 2 - 80, y: 16, size: 7.5, font, color: rgb(.5, .5, .5) }));
+    return doc;
+  }
+
+  // ---------- Inventario del grupo (existencias y valor) ----------
+  // info = { titulo, grupo, fecha, conteo (texto), stats:[[etiqueta, valor]], porAdquirir:[[artículo, existencia, comprometidas, faltan, costo]], total (texto del costo),
+  //          grupos:[{ g, filas:[[artículo, existencia, comprometidas, precio, valor]], valor }] }
+  function pdfInventario(info) {
+    const sec = [{ h: 'RESUMEN', cols: [['Concepto', 300], ['Valor', 215]], filas: (info.stats || []).map(s => [s[0], s[1]]) }];
+    if ((info.porAdquirir || []).length) sec.push({ h: 'POR ADQUIRIR (agotados o con insignias comprometidas)', cols: [['Artículo', 270], ['Existencia', 60], ['Compromet.', 60], ['Faltan', 50], ['Costo aprox.', 75]], filas: info.porAdquirir, right: [1, 2, 3, 4], pie: 'Costo aproximado de reponer lo que falta: ' + (info.total || '$0.00') });
+    (info.grupos || []).forEach(g => sec.push({ h: `${g.g.toUpperCase()}  -  valor ${g.valor}`, cols: [['Artículo', 270], ['Existencia', 60], ['Compromet.', 60], ['Precio', 50], ['Valor', 75]], filas: g.filas, right: [1, 2, 3, 4] }));
+    return pdfTablas({ titulo: info.titulo, grupo: info.grupo, fecha: info.fecha, intro: info.conteo, secciones: sec });
+  }
   // Devuelve bytes del PDF. owner = {nombre,email}; getPhoto(id) -> dataUrl
   async function build(rec, owner, getPhoto) {
     const doc = await MAP[rec.type](rec, owner, getPhoto);
@@ -880,6 +931,8 @@ const PDFGen = (() => {
   async function buildInformeAnual(info) { return (await pdfInformeAnual(info)).save(); }
 
   async function buildAviso(info, progBytes) { return (await pdfAviso(info, progBytes)).save(); }
+  async function buildInventario(info) { return (await pdfInventario(info)).save(); }
+  async function buildTablas(info) { return (await pdfTablas(info)).save(); }
 
-  return { build, buildPractico, buildInforme, buildInformeAnual, buildAviso };
+  return { build, buildPractico, buildInforme, buildInformeAnual, buildAviso, buildInventario, buildTablas };
 })();

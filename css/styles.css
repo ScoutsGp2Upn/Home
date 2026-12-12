@@ -15,7 +15,8 @@ h3.sec-title{font-size:14px;color:var(--p);background:#ece8fa;padding:7px 10px;b
 .fld{margin:10px 0}
 .lbl{display:block;font-size:13px;font-weight:600;color:var(--mut);margin-bottom:4px}
 input[type=text],input[type=email],input[type=password],input[type=date],input[type=time],textarea,select{width:100%;font:inherit;font-size:16px;padding:10px 11px;border:1px solid var(--bd);border-radius:10px;background:#fff;color:var(--tx)}
-textarea{resize:vertical;min-height:70px}
+textarea{resize:vertical;min-height:70px;overflow-y:hidden}
+textarea.ag{resize:none;min-height:0;line-height:1.35;display:block}
 input:focus,textarea:focus,select:focus{outline:2px solid var(--p);border-color:var(--p)}
 input:disabled,textarea:disabled,select:disabled{background:#f3f3f6;color:#333;opacity:1}
 .chk{display:flex;align-items:center;gap:10px;font-size:15px;padding:10px 0;font-weight:600}

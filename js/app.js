@@ -860,6 +860,30 @@ document.addEventListener('change', e => {
   h.value = sy.value + '-' + String(sc.value).padStart(2, '0');
   h.dispatchEvent(new Event('input', { bubbles: true })); h.dispatchEvent(new Event('change', { bubbles: true }));
 });
+// Cuadros de texto que crecen conforme se escribe (todos los <textarea>; los de una línea llevan class="ag" y no aceptan Enter).
+// Así en el celular se ve el texto completo y no solo las últimas palabras.
+function agAjusta(el) {
+  if (!el || el.tagName !== 'TEXTAREA' || el.offsetParent === null) return;   // los ocultos (dentro de un <details> cerrado) se ajustan al mostrarse
+  el.style.height = 'auto';
+  el.style.height = (el.scrollHeight + el.offsetHeight - el.clientHeight) + 'px';
+}
+let agPend = false;
+function agTodos() {   // en dos pasos (primero escribir, luego leer) para no forzar el cálculo de la página una vez por cada cuadro
+  agPend = false;
+  const v = [...document.querySelectorAll('textarea')].filter(el => el.offsetParent !== null);
+  v.forEach(el => { el.style.height = 'auto'; });
+  const h = v.map(el => el.scrollHeight + el.offsetHeight - el.clientHeight);
+  v.forEach((el, i) => { el.style.height = h[i] + 'px'; });
+}
+function agProgramar() { if (!agPend) { agPend = true; requestAnimationFrame(agTodos); } }
+document.addEventListener('input', e => agAjusta(e.target));
+document.addEventListener('focusin', e => agAjusta(e.target));
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset && e.target.dataset.una) e.preventDefault(); });
+document.addEventListener('toggle', agProgramar, true);
+window.addEventListener('resize', agProgramar);
+new MutationObserver(agProgramar).observe(document.documentElement, { childList: true, subtree: true });
+
+
 
 function onField(e) {
   const el = e.target, p = el.dataset.path; if (!p || S.ro) return;
@@ -1353,11 +1377,28 @@ function consFaltantes(sec, fin) {
 }
 
 // Cuenta lo que eligió cada integrante: un voto por ciclo. Cuentan los ciclos enviados, validados o copiados por el scouter.
-async function consolidarCiclos(sec, conBorradores, periodo) {
-  const miembros = (await API.scouts()).filter(s => s.email && s.rol !== 'scouter' && s.rol !== 'inactivo' && (s.seccion || '') === sec);
+// Lectura de los registros de cada integrante: en paralelo (antes uno por uno, cada uno era un viaje completo al servidor) y con una copia de 90 s
+// para que cambiar de ciclo, de sección o activar "incluir borradores" no vuelva a pedirlo todo.
+async function consLeerRegistros(miembros, sec, progreso) {
+  S.consCache = S.consCache || {};
+  const hoy = Date.now(), sal = new Array(miembros.length); let sig = 0, hechos = 0;
+  const uno = async () => {
+    while (sig < miembros.length) {
+      const i = sig++, m = miembros[i], k = sec + '|' + m.email.toLowerCase(), c = S.consCache[k];
+      if (c && hoy - c.t < 90000) sal[i] = c.rs;
+      else { let rs = []; try { rs = await API.scoutRecords(m.email, sec); } catch (e) {} sal[i] = rs; S.consCache[k] = { t: Date.now(), rs }; }
+      hechos++; if (progreso) progreso(hechos, miembros.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, miembros.length) }, uno));
+  return sal;
+}
+async function consolidarCiclos(sec, conBorradores, periodo, pScouts, progreso) {
+  const miembros = (await (pScouts || API.scouts())).filter(s => s.email && s.rol !== 'scouter' && s.rol !== 'inactivo' && (s.seccion || '') === sec);
   const ciclos = [], otroLista = []; let otroPeriodo = 0;
-  for (const m of miembros) {
-    let rs = []; try { rs = await API.scoutRecords(m.email, sec); } catch (e) {}
+  const todos = await consLeerRegistros(miembros, sec, progreso);
+  for (let i = 0; i < miembros.length; i++) {
+    const m = miembros[i], rs = todos[i];
     const cand = rs.filter(r => r.type === 'ciclo' && !r.deleted && r.data && r.data.seccion === sec && r.data.plan && (r.data.plan.sel || []).length
       && (conBorradores || r.status === 'submitted' || r.status === 'approved' || r.copiedFrom));
     // con periodo elegido: cuentan los ciclos del joven que coinciden con ese periodo y los que no indican periodo
@@ -1405,17 +1446,20 @@ async function viewConsolidacion() {
   };
   const conBor = !!S.consBor;
   let recs = [], errLeer = '';
+  const pScouts = API.scouts();   // la lista de integrantes se pide a la vez que los ciclos de la sección
+  pScouts.catch(() => {});
   try { recs = await API.secGet(sec); } catch (e) { errLeer = 'No se pudo leer los ciclos guardados de la sección: ' + e.message; }
   const lista = recs.filter(x => x.type === 'cicloSeccion'), ofs = recs.filter(x => x.type === 'cicloOficial');
   S.consCid = S.consCid || {};
   const id = lista.some(x => x.id === S.consCid[sec]) ? S.consCid[sec] : consElegir(lista);
   S.consCid[sec] = id;
   const doc = id ? lista.find(x => x.id === id) : null;
-  const R = await consolidarCiclos(sec, conBor, consPer(doc));
-  if (S.consSec !== sec || !$('#cons-body')) return;
-  const c = { sec, R, conBor, id, ciclos: lista, ofs, fin: (doc && doc.data && doc.data.final) || [], doc, oficial: ofs.find(x => x.id === consOfId(id)) || null, periodo: consPer(doc),
+  const c = { sec, R: null, conBor, id, ciclos: lista, ofs, fin: (doc && doc.data && doc.data.final) || [], doc, oficial: ofs.find(x => x.id === consOfId(id)) || null, periodo: consPer(doc),
     err: errLeer, saving: false, t: null, puede: API.secEscribe(u, sec), bloq: null, hold: false, hb: null };
-  if (c.puede) await consTomar(c);
+  const prog = (n, t) => { const el = $('#cons-body .empty'); if (el && S.consSec === sec) el.textContent = `Reuniendo los ciclos de ${sec}… ${n} de ${t} integrantes`; };
+  // el bloqueo de edición y la lectura de los ciclos de los integrantes se hacen al mismo tiempo
+  const [R] = await Promise.all([consolidarCiclos(sec, conBor, consPer(doc), pScouts, prog), c.puede ? consTomar(c) : null]);
+  c.R = R;
   if (S.consSec !== sec || !$('#cons-body')) { if (c.hold) { c.hold = false; API.secLock(sec, c.id, CID, true).catch(() => {}); } return; }
   S.cons = c;
   if (c.puede) c.hb = setInterval(() => consLatido(c), 20000);
@@ -1670,6 +1714,14 @@ function sesBanco(sec) {
     { act: 'Ceremonia de clausura, entrega de insignias y avisos', dur: 15, resp: 'Jefe de sección', obj: 'Cierre formativo y retroalimentación' }];
 }
 const sesNuevoBloque = o => ({ id: 'b' + Math.random().toString(36).slice(2, 8), k: '', t: '', e: '', act: '', dur: '', resp: '', obj: '', desc: '', mat: '', ...o });
+// Un "camino" (Comunidad) solo dice "Camino 2": se le antepone el eje (Cenit, Cúspide…) para distinguirlo; en las demás secciones se deja el nombre tal cual.
+const sesEsCamino = (sec, x) => x && x.t === 'item' && PLAN_REGLA[sec] && PLAN_REGLA[sec].unidad !== 'act';
+function sesItemRotulo(sec, x) {
+  if (!sesEsCamino(sec, x)) return x.l;
+  const ej = ((CATALOGO[sec] || {}).ejes || []).find(e => e.id === x.e);
+  return ej && ej.simbolo && x.l.indexOf(ej.simbolo) < 0 ? `${ej.simbolo} · ${x.l}` : x.l;
+}
+const sesRecorta = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
 // Cabecera, bloques y campos libres de un programa. Una sesión de la versión anterior (solo con actividades) se convierte en bloques al abrirla.
 function sesProg(d) {
   if (!d.prog) d.prog = { eje: '', objetivo: '', materiales: '', seguridad: [], anexos: '', responsable: '', contribuye: [],
@@ -1850,10 +1902,10 @@ async function sesPdf(kind) {
   const s = S.ses, r = s && s.list.find(x => x.id === s.abierta); if (!r) return;
   const btn = document.querySelector(`[data-ses-pdf="${kind}"]`), txt0 = btn && btn.textContent; if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
   try {
-    if (s.puede && !sesBloq(r)) await sesPersist();
-    const bytes = kind === 'oficial' ? await PDFGen.build(sesPdfOficial(s, r), { nombre: me().nombre, email: me().email }, async () => '') : await PDFGen.buildPractico(sesPdfPractico(s, r));
+    if (s.puede && (!sesBloq(r) || r._avisoSucio)) await sesPersist();
+    const bytes = kind === 'aviso' ? await avPdf(s, r) : kind === 'oficial' ? await PDFGen.build(sesPdfOficial(s, r), { nombre: me().nombre, email: me().email }, async () => '') : await PDFGen.buildPractico(sesPdfPractico(s, r));
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-    const a = document.createElement('a'); a.href = url; a.download = `${kind === 'oficial' ? 'Programa P6.3' : 'Programa práctico'} ${s.sec} ${r.data.fecha || ''}.pdf`; document.body.appendChild(a); a.click(); a.remove();
+    const a = document.createElement('a'); a.href = url; a.download = `${kind === 'aviso' ? 'Aviso de salida' : kind === 'oficial' ? 'Programa P6.3' : 'Programa práctico'} ${s.sec} ${r.data.fecha || ''}.pdf`; document.body.appendChild(a); a.click(); a.remove();
     S.sesPdfUrl = url;
   } catch (e) { alert('No se pudo generar el PDF:\n' + e.message); }
   finally { if (btn) { btn.disabled = false; btn.textContent = txt0; } }
@@ -1882,6 +1934,7 @@ async function viewProgramaSemanal() {
   if (!cj) bindTabBarEvents();
   app().onclick = sesClick;
   const lista = sec === 'Todas' ? secs : [sec];
+  const pSc = !cj && sec !== 'Todas' ? API.scouts() : null; if (pSc) pSc.catch(() => {});   // la lista de integrantes se pide al mismo tiempo que los programas
   const cargas = await Promise.all(lista.map(async x => { try { return { sec: x, rs: await API.secGet(x) }; } catch (e) { return { sec: x, rs: [], err: e.message }; } }));
   if (S.sesSec !== sec || !$('#ses-body')) return;
   const ses = { sec, todas: sec === 'Todas', puede: sec !== 'Todas' && (cj ? API.secEscribeSes(u, sec) : API.secEscribe(u, sec)), saving: false, t: null, err: cargas.map(c => c.err).filter(Boolean).join(' · '),
@@ -1889,7 +1942,7 @@ async function viewProgramaSemanal() {
     ofs: sec === 'Todas' ? [] : cargas[0].rs.filter(r => r.type === 'cicloOficial'), miembros: [], abierta: S.sesAbierta || null };
   if (cj) ses.miembros = ((cargas[0].rs.find(r => r.type === 'miembros') || {}).data || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
   else if (sec !== 'Todas') {
-    try { ses.miembros = (await API.scouts()).filter(m => m.email && m.rol !== 'scouter' && m.rol !== 'inactivo' && (m.seccion || '') === sec).sort((a, b) => a.nombre.localeCompare(b.nombre)); }
+    try { const todos = await pSc; ses.todos = todos; ses.miembros = todos.filter(m => m.email && m.rol !== 'scouter' && m.rol !== 'inactivo' && (m.seccion || '') === sec).sort((a, b) => a.nombre.localeCompare(b.nombre)); }
     catch (e) { ses.err = (ses.err ? ses.err + ' · ' : '') + 'No se pudo leer la lista de integrantes: ' + e.message; }
   }
   if (S.sesSec !== sec || !$('#ses-body')) return;
@@ -1929,7 +1982,7 @@ function drawSesLista() {
       <div style="font-size:12px;color:var(--mut);margin-top:4px">${tot ? `Asistencia: ${pres} presentes de ${tot} marcados` : 'Sin asistencia registrada'}${cuota > 0 ? ` · Cuota recaudada: ${dinero(cuota)}` : ''}</div></div>`;
   };
   const cobertura = (!s.todas && items.length) ? `<div class="panel"><b>Actividades del ciclo oficial${ver.periodo ? ' ' + periodoCorto(ver.periodo.ini, ver.periodo.fin) : ''} (versión ${ver.v}) en el programa</b> <span class="badge">${conSesion}/${items.length}</span>
-      <div style="margin-top:6px">${items.map(x => { const n = cuenta(x.k); return `<span style="display:inline-block;margin:2px 5px 2px 0;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${n ? '#dcfce7' : '#fee2e2'};color:${n ? '#166534' : '#991b1b'}">${n ? '✓ ' + n + '× ' : '⚠ sin programar · '}${esc(x.l)}</span>`; }).join('')}</div></div>` : '';
+      <div style="margin-top:6px">${items.map(x => { const n = cuenta(x.k); return `<span title="${esc(x.d || '')}" style="display:inline-block;margin:2px 5px 2px 0;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${n ? '#dcfce7' : '#fee2e2'};color:${n ? '#166534' : '#991b1b'}">${n ? '✓ ' + n + '× ' : '⚠ sin programar · '}${esc(sesItemRotulo(s.sec, x))}</span>`; }).join('')}</div></div>` : '';
   body.innerHTML = `
     <div class="panel" style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
       <div><h2 style="margin:0">${s.todas ? 'Agenda unificada del Programa Semanal' : 'Programa Semanal de ' + esc(s.sec)}</h2>
@@ -1953,7 +2006,7 @@ function drawSesDetalle() {
   const total = s.miembros.reduce((a, m) => a + sesMonto(cu[m.email.toLowerCase()]), 0);
   const fld = (lbl, inner, min) => `<div style="flex:1;min-width:${min || 150}px"><label class="lbl" style="font-size:12px">${lbl}</label>${inner}</div>`;
   const ejeCiclo = sesEjeCiclo(s, d), segs = [['Siempre', SES_SEG_BASE]].concat(['Salida', 'Campamento', 'Servicio'].includes(d.tipo) ? [['En salidas, campamentos y servicios', SES_SEG_SALIDA]] : []);
-  const sp = (k, lbl, area, min) => fld(lbl, area ? `<textarea data-sp="${k}" rows="2"${dis}>${esc(P[k] || '')}</textarea>` : `<input type="text" data-sp="${k}" value="${esc(P[k] || '')}"${dis}>`, min);
+  const sp = (k, lbl, area, min) => fld(lbl, area ? `<textarea data-sp="${k}" rows="2"${dis}>${esc(P[k] || '')}</textarea>` : `<textarea rows="1" class="ag" data-una="1" data-sp="${k}"${dis}>${esc(P[k] || '')}</textarea>`, min);
   const hrs = sesHoras(d), totMin = hrs.reduce((a, h) => a + h.dur, 0);
   s.prev = []; const vistos = new Set(P.bloques.map(b => b.act.toLowerCase()));
   s.list.filter(x => x.id !== r.id).sort((a, b) => (b.data.fecha || '').localeCompare(a.data.fecha || '')).forEach(x => ((x.data.prog && x.data.prog.bloques) || []).forEach(b => {
@@ -1961,19 +2014,19 @@ function drawSesDetalle() {
   const bloque = (b, i) => `<div class="panel" data-bloque="${esc(b.id)}" style="margin:8px 0;padding:10px;border-left:4px solid ${b.k ? C.color : '#94a3b8'}">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <b data-bhora="${esc(b.id)}" style="min-width:92px;color:var(--p);font-size:13px">${esc(sesHoraTxt(hrs[i], b))}</b>
-        <input type="text" data-sb="act" data-b="${esc(b.id)}" value="${esc(b.act)}" placeholder="Actividad" style="flex:2;min-width:200px"${dis}>
+        <textarea rows="1" class="ag" data-una="1" data-sb="act" data-b="${esc(b.id)}" placeholder="Actividad" style="flex:2;min-width:200px"${dis}>${esc(b.act)}</textarea>
         <input type="number" data-sb="dur" data-b="${esc(b.id)}" min="0" step="5" value="${esc(b.dur)}" placeholder="min" style="width:92px;font:inherit;font-size:16px;padding:10px 11px;border:1px solid var(--bd);border-radius:10px;background:#fff"${dis}>
         ${ed ? `<span style="white-space:nowrap"><button type="button" class="btn sec" data-sb-mv="${esc(b.id)}" data-dir="-1" style="padding:3px 9px;min-height:0">↑</button> <button type="button" class="btn sec" data-sb-mv="${esc(b.id)}" data-dir="1" style="padding:3px 9px;min-height:0">↓</button> <button type="button" class="btn sec" data-sb-del="${esc(b.id)}" style="padding:3px 9px;min-height:0;color:#b91c1c;border-color:#b91c1c">✕</button></span>` : ''}</div>
-      ${b.k ? '<small style="color:var(--mut)">📌 Del ciclo oficial: cuenta como cumplida para quien asista.</small>' : ''}
+      ${b.k ? `<small style="color:var(--mut)">📌 Del ciclo oficial: cuenta como cumplida para quien asista.</small>${(() => { const x = ofer.find(y => y.k === b.k); return x && sesEsCamino(s.sec, x) && x.d ? `<div style="font-size:13px;margin-top:3px"><b>${esc(sesItemRotulo(s.sec, x))}:</b> <span style="color:var(--mut)">${esc(x.d)}</span></div>` : ''; })()}` : ''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-        ${fld('Responsable', `<input type="text" data-sb="resp" data-b="${esc(b.id)}" value="${esc(b.resp)}"${dis}>`)}
-        ${fld('Objetivo', `<input type="text" data-sb="obj" data-b="${esc(b.id)}" value="${esc(b.obj)}"${dis}>`, 220)}
-        ${fld('Material', `<input type="text" data-sb="mat" data-b="${esc(b.id)}" value="${esc(b.mat)}"${dis}>`)}</div>
+        ${fld('Responsable', `<textarea rows="1" class="ag" data-una="1" data-sb="resp" data-b="${esc(b.id)}"${dis}>${esc(b.resp)}</textarea>`)}
+        ${fld('Objetivo', `<textarea rows="1" class="ag" data-una="1" data-sb="obj" data-b="${esc(b.id)}"${dis}>${esc(b.obj)}</textarea>`, 220)}
+        ${fld('Material', `<textarea rows="1" class="ag" data-una="1" data-sb="mat" data-b="${esc(b.id)}"${dis}>${esc(b.mat)}</textarea>`)}</div>
       <div style="margin-top:6px"><label class="lbl" style="font-size:12px">Descripción / desarrollo (juegos, reglas, variantes)</label><textarea data-sb="desc" data-b="${esc(b.id)}" rows="3"${dis}>${esc(b.desc)}</textarea></div></div>`;
   const rotulo = { item: '', esp: 'Especialidad: ', adv: 'Aventura: ' };
   const agregar = ed ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
       <select id="ses-add-sel" style="flex:1;min-width:230px;width:auto"><option value="libre">Bloque en blanco (actividad libre)</option>
-        ${ofer.length ? `<optgroup label="Del ciclo oficial v${ver.v}">${ofer.map(x => `<option value="of|${esc(x.k)}"${usados.has(x.k) ? ' disabled' : ''}>${rotulo[x.t] || ''}${esc(x.l)}${usados.has(x.k) ? ' (ya está)' : ''}</option>`).join('')}</optgroup>` : ''}
+        ${ofer.length ? `<optgroup label="Del ciclo oficial v${ver.v}">${ofer.map(x => `<option value="of|${esc(x.k)}"${usados.has(x.k) ? ' disabled' : ''}>${rotulo[x.t] || ''}${esc(sesItemRotulo(s.sec, x))}${sesEsCamino(s.sec, x) && x.d ? ' — ' + esc(sesRecorta(x.d, 60)) : ''}${usados.has(x.k) ? ' (ya está)' : ''}</option>`).join('')}</optgroup>` : ''}
         <optgroup label="Banco estándar">${sesBanco(s.sec).map((b, i) => `<option value="bk|${i}">${esc(b.act)}</option>`).join('')}</optgroup>
         ${s.prev.length ? `<optgroup label="De programas anteriores">${s.prev.map((b, i) => `<option value="prev|${i}">${esc(b.act)}</option>`).join('')}</optgroup>` : ''}</select>
       <button type="button" class="btn" data-sb-add="1" style="min-height:0;padding:7px 14px">＋ Agregar bloque</button>
@@ -1995,7 +2048,7 @@ function drawSesDetalle() {
         ${fld('Fecha', `<input type="date" data-sf="fecha" value="${esc(d.fecha || '')}"${disA}>`)}
         ${fld('Hora de inicio', `<input type="time" data-sf="hora" value="${esc(d.hora || '')}"${dis}>`)}
         ${fld('Tipo', `<select data-sf="tipo"${disA}>${SES_TIPOS.map(t => `<option${(d.tipo || 'Reunión') === t ? ' selected' : ''}>${t}</option>`).join('')}</select>`)}
-        ${fld('Lugar', `<input type="text" data-sf="lugar" value="${esc(d.lugar || '')}"${dis}>`)}</div>
+        ${fld('Lugar', `<textarea rows="1" class="ag" data-una="1" data-sf="lugar"${dis}>${esc(d.lugar || '')}</textarea>`)}</div>
       <div style="margin-top:10px"><label class="lbl" style="font-size:12px">ESTE PROGRAMA CONTRIBUYE PARA EL DESARROLLO DE LA PROGRESIÓN PERSONAL</label>
         <div style="display:flex;gap:6px 18px;flex-wrap:wrap">${SES_CONTRIB.map(([k, l]) => `<label style="display:flex;gap:7px;align-items:center;font-size:14px"><input type="checkbox" data-scontrib="${k}"${P.contribuye.includes(k) ? ' checked' : ''}${dis} style="width:auto"> ${l}</label>`).join('')}</div></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
@@ -2011,6 +2064,7 @@ function drawSesDetalle() {
         <small id="ses-tot" style="color:var(--mut)">${P.bloques.length ? `Duración total: <b>${sesDurTxt(totMin)}</b>${hrs.length && hrs[0].ini != null ? ` · ${sesHm(hrs[0].ini)} a ${sesHm(hrs[hrs.length - 1].fin)}` : ' · captura la hora de inicio para ver los horarios'}` : ''}</small></div>
       ${P.bloques.length ? P.bloques.map(bloque).join('') : '<p class="hint" style="margin:6px 0">Aún no hay bloques. Agrega actividades del ciclo oficial, del banco o libres, o carga la reunión estándar.</p>'}
       ${agregar}</div>
+    ${avHtml(s, r)}
     <div class="panel"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><b>Validación del programa, la asistencia y la cuota</b>
         ${ed && s.miembros.length ? '<button class="btn sec" data-sall="1" style="padding:5px 12px;min-height:0;font-size:12px">✔ Marcar a todos presentes</button>' : ''}</div>
       ${sesAsisEstadoHtml(s, r)}<div id="ses-bit">${sesBitacoraHtml(s, r)}</div>
@@ -2044,14 +2098,14 @@ async function sesPersist(rec) {
   const s = S.ses; if (!s) return false;
   if (s.t) { clearTimeout(s.t); s.t = null; }
   const r = rec || s.list.find(x => x.id === s.abierta); if (!r) return false;
-  if (sesBloq(r) && !r.deleted) return true;   // en validación o validado no hay nada que guardar (todo está bloqueado)
-  if (!r.deleted && r.data) sesSincronizar(s, r.data);
+  if (sesBloq(r) && !r.deleted && !r._avisoSucio) return true;   // en validación o validado no hay nada que guardar (todo está bloqueado), salvo el aviso de salida
+  if (!r.deleted && r.data && !sesBloq(r)) sesSincronizar(s, r.data);
   while (s.saving) await new Promise(res => setTimeout(res, 80));
   s.saving = true; sesEstado();
   try {
     const j = await API.secPut(s.sec, { id: r.id, type: 'sesion', data: r.data, baseUpdated: r.updated || 0, deleted: !!r.deleted }, CID);
     if (j.conflict) { sesTomar(r, j.record); s.err = ''; toast('Otro scouter cambió este programa: se cargó su versión.', 4500); s.saving = false; drawSesiones(); return false; }
-    r.updated = j.record.updated; r.by = j.record.by; r.asis = j.record.asis; r.hist = j.record.hist; r.eval = j.record.eval; s.err = ''; sesBitDom();
+    r.updated = j.record.updated; r.by = j.record.by; r.asis = j.record.asis; r.hist = j.record.hist; r.eval = j.record.eval; s.err = ''; r._avisoSucio = false; sesBitDom();
     if (r.deleted) s.list = s.list.filter(x => x.id !== r.id);
   } catch (e) { s.err = 'No se pudo guardar: ' + e.message; }
   s.saving = false; sesEstado();
@@ -2062,10 +2116,12 @@ async function sesPersist(rec) {
 function sesCampo(e) {
   const s = S.ses, r = s && s.list.find(x => x.id === s.abierta), el = e.target; if (!r || !s.puede) return;
   const d = r.data; let redibuja = false;
+  if (el.dataset.av !== undefined) return avCampo(e);   // el aviso de salida se puede editar aunque el programa esté bloqueado
   if (sesBloq(r)) return;   // en validación o validado: todo está bloqueado
   if (el.dataset.sf === 'fecha') {   // se admite cualquier fecha (también pasadas). Al teclear, el navegador avisa en cada dígito del año: se ignoran los años incompletos y no se redibuja hasta salir del campo
     if (e.type === 'change' && /^\d{4}-\d{2}-\d{2}$/.test(el.value) && +el.value.slice(0, 4) >= 2000) { d.fecha = el.value; s.fechaPend = true; s.mes = S.sesMes = el.value.slice(0, 7); } else return;
-  } else if (el.dataset.sf) { if (e.type === 'change' || el.tagName === 'TEXTAREA' || el.type === 'text') d[el.dataset.sf] = el.value; if (el.dataset.sf === 'hora') sesHorasDom(); if (el.dataset.sf === 'tipo') redibuja = true; }
+  } else if (el.dataset.sf) { if (e.type === 'change' || el.tagName === 'TEXTAREA' || el.type === 'text') d[el.dataset.sf] = el.value; if (el.dataset.sf === 'hora') sesHorasDom(); if (el.dataset.sf === 'tipo') redibuja = true;
+    if (el.dataset.sf === 'lugar' && e.type === 'change' && avPuedeVer()) setTimeout(() => { if (S.ses === s && s.abierta === r.id && $('#ses-body') && avFuera(r.data) !== !!document.querySelector('[data-av=nombre]')) avRedib(); }, 250); }   // al sacar la actividad del local aparece (o se oculta) el aviso de salida; con retraso para no perder el click que provocó salir del campo
   else if (el.dataset.sp !== undefined) sesProg(d)[el.dataset.sp] = el.value;
   else if (el.dataset.sb !== undefined) {
     const b = sesProg(d).bloques.find(x => x.id === el.dataset.b); if (!b) return;
@@ -2110,6 +2166,7 @@ async function sesClick(e) {
   const r = s.list.find(x => x.id === s.abierta); if (!r || !s.puede) return;
   const d = r.data, P = sesProg(d), a = t('[data-sa]'), redib = () => { const y = window.scrollY; drawSesDetalle(); window.scrollTo(0, y); };
   const ac = t('[data-sacc]'); if (ac) return sesAcc(ac.dataset.sacc);
+  const avB = t('[data-av-act]'); if (avB) return avClick(avB, s, r);
   if (sesBloq(r)) return;
   const reA = t('[data-sre-add]'), reN = t('[data-sre-no]');
   if (reA) {
@@ -2123,7 +2180,7 @@ async function sesClick(e) {
   if (t('[data-sall]')) { d.asistencia = d.asistencia || {}; s.miembros.forEach(m => { const em = m.email.toLowerCase(); if (!d.asistencia[em]) d.asistencia[em] = 'P'; }); sesGuardar(); return drawSesDetalle(); }
   if (t('[data-sb-add]')) {
     const v = $('#ses-add-sel').value, [tipo, ref] = v.split('|'); let b;
-    if (tipo === 'of') { const ver = sesUltimaVersion(s, d.fecha), x = ver && ver.final.find(y => y.k === ref); if (!x) return; b = sesNuevoBloque({ k: x.k, t: x.t, e: x.e || '', act: x.l }); const c = SES_CONTRIB_DE[x.t]; if (c && !P.contribuye.includes(c)) P.contribuye.push(c); }
+    if (tipo === 'of') { const ver = sesUltimaVersion(s, d.fecha), x = ver && ver.final.find(y => y.k === ref); if (!x) return; b = sesNuevoBloque({ k: x.k, t: x.t, e: x.e || '', act: sesItemRotulo(s.sec, x), obj: sesEsCamino(s.sec, x) ? (x.d || '') : '' }); const c = SES_CONTRIB_DE[x.t]; if (c && !P.contribuye.includes(c)) P.contribuye.push(c); }
     else if (tipo === 'bk') { const x = sesBanco(s.sec)[+ref]; b = sesNuevoBloque({ act: x.act, dur: x.dur, resp: x.resp, obj: x.obj }); }
     else if (tipo === 'prev') { const x = s.prev[+ref]; if (!x) return; b = sesNuevoBloque({ act: x.act, dur: x.dur, resp: x.resp, obj: x.obj, desc: x.desc, mat: x.mat }); }
     else b = sesNuevoBloque({});

@@ -768,6 +768,107 @@ const PDFGen = (() => {
 
   const MAP = { caminata: pdfCaminata, especialidad: pdfEspecialidad, acta: pdfActa, ciclo: pdfCiclo,
     proyecto: pdfProyecto, progM: pdfProgM, progT: pdfProgT, diag: pdfDiag, evento: pdfEvento, programa: pdfPrograma };
+  // ---------- Aviso de salida (formato de la ASMAC, redibujado) ----------
+  // info = { tipo, otra, nombre, lugar, cuentas:{Lobatos,Scouts,Caminantes,Rovers}, totM, totA, sal:{lugar,fecha,hora}, reg:{...}, transp:{auto,pub,otro,otroTxt},
+  //          rLocal:{n,cargo,tel}, rAct:{n,cargo,tel}, croquis (dataURL jpeg), fecha, adultos:[{n,cum}], jovenes:[{n,cum}] }
+  // progBytes: PDF del programa (P6.3) que se anexa al final
+  async function pdfAviso(info, progBytes) {
+    const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const W = 612, H = 792, M = 36, CW = W - 2 * M, GR = rgb(.9, .91, .94), NG = rgb(0, 0, 0);
+    let page = doc.addPage([W, H]), y = 30;
+    const put = (t, x, yTop, w, o = {}) => {   // texto de una línea; se achica para caber en w y, si aún no cabe, se corta
+      const f = o.b ? bold : font; let s = o.s || 9, v = clean(t).replace(/\n/g, ' ');
+      while (s > 5.5 && f.widthOfTextAtSize(v, s) > w) s -= .5;
+      while (v.length > 1 && f.widthOfTextAtSize(v, s) > w) v = v.slice(0, -1);
+      let px = x; if (o.c) px = x + (w - f.widthOfTextAtSize(v, s)) / 2;
+      page.drawText(v, { x: px, y: H - yTop - s, size: s, font: f });
+    };
+    const box = (x, yTop, w, h, fill) => page.drawRectangle({ x, y: H - yTop - h, width: w, height: h, borderColor: NG, borderWidth: .6, color: fill });
+    const bar = (t, yTop) => { box(M, yTop, CW, 14, GR); put(t, M, yTop + 3, CW, { b: 1, s: 9, c: 1 }); };
+    const fld = (lbl, val, x, yTop, w) => {
+      const l = clean(lbl) + ' ', lw = bold.widthOfTextAtSize(l, 8.5);
+      page.drawText(l, { x, y: H - yTop - 9, size: 8.5, font: bold });
+      page.drawLine({ start: { x: x + lw, y: H - yTop - 11.5 }, end: { x: x + w, y: H - yTop - 11.5 }, thickness: .4 });
+      put(val, x + lw + 2, yTop + 1, w - lw - 3, { s: 9 });
+    };
+    const cb = (on, lbl, x, yTop) => { page.drawRectangle({ x, y: H - yTop - 9, width: 9, height: 9, borderColor: NG, borderWidth: .7 }); if (on) put('X', x + 1.6, yTop, 9, { b: 1, s: 9 }); page.drawText(clean(lbl), { x: x + 13, y: H - yTop - 8.5, size: 8.5, font }); return x + 13 + font.widthOfTextAtSize(clean(lbl), 8.5) + 14; };
+    const inf = info || {};
+    // Encabezado
+    put('ASOCIACION DE SCOUTS DE MEXICO, A.C.', M, y, CW, { b: 1, s: 13, c: 1 }); y += 17;
+    put('PROVINCIA ' + clean(inf.provincia || 'MICHOACAN').toUpperCase() + '      GRUPO: ' + clean(inf.grupo || '2 URUAPAN'), M, y, CW, { b: 1, s: 10, c: 1 }); y += 17;
+    put('AVISO DE SALIDA', M, y, CW, { b: 1, s: 17, c: 1 }); y += 28;
+    // Actividad
+    bar('ACTIVIDAD', y); y += 14; box(M, y, CW, 62);
+    const tp = inf.tipo || '';
+    let x = M + 8; x = cb(tp === 'Excursión', 'Excursión', x, y + 6); x = cb(tp === 'Campamento', 'Campamento', x, y + 6); x = cb(tp === 'Otra', 'Otra:', x, y + 6);
+    page.drawLine({ start: { x, y: H - y - 15 }, end: { x: W - M - 8, y: H - y - 15 }, thickness: .4 }); if (tp === 'Otra') put(inf.otra, x + 2, y + 5, W - M - 10 - x, { s: 9 });
+    fld('Nombre:', inf.nombre, M + 8, y + 24, CW - 16); fld('Lugar:', inf.lugar, M + 8, y + 43, CW - 16); y += 70;
+    // Participantes
+    bar('PARTICIPANTES', y); y += 14; box(M, y, CW, 44);
+    const cu = inf.cuentas || {}, cw = (CW - 16) / 4;
+    ['Lobatos', 'Scouts', 'Caminantes', 'Rovers'].forEach((k, i) => fld(k + ':', cu[k] != null ? String(cu[k]) : '', M + 8 + i * cw, y + 6, cw - 8));
+    fld('TOTAL Muchachos:', String(inf.totM != null ? inf.totM : ''), M + 8, y + 25, 180); fld('Scouters/Dirigentes:', String(inf.totA != null ? inf.totA : ''), M + 200, y + 25, 190);
+    put('(Ver Lista anexa)', M + 400, y + 27, CW - 408, { s: 8 }); y += 52;
+    // Traslado
+    bar('TRASLADO', y); y += 14; box(M, y, CW, 62);
+    page.drawLine({ start: { x: M + CW / 2, y: H - y }, end: { x: M + CW / 2, y: H - y - 62 }, thickness: .6 });
+    [['SALIDA', inf.sal || {}, M], ['REGRESO', inf.reg || {}, M + CW / 2]].forEach(([t, o, xx]) => {
+      put(t, xx + 8, y + 4, 100, { b: 1, s: 9 });
+      fld('Lugar:', o.lugar, xx + 8, y + 17, CW / 2 - 16); fld('Fecha:', fmtDate(o.fecha), xx + 8, y + 31, 120); fld('Hora:', o.hora, xx + 140, y + 31, CW / 2 - 148);
+    }); y += 70;
+    // Transporte
+    bar('TRANSPORTE', y); y += 14; box(M, y, CW, 24);
+    const tr = inf.transp || {}; x = M + 8; x = cb(tr.auto, 'Automóvil', x, y + 8); x = cb(tr.pub, 'S. Público', x, y + 8); x = cb(tr.otro, 'Otro:', x, y + 8);
+    page.drawLine({ start: { x, y: H - y - 17 }, end: { x: W - M - 8, y: H - y - 17 }, thickness: .4 }); if (tr.otro) put(tr.otroTxt, x + 2, y + 7, W - M - 10 - x, { s: 9 }); y += 32;
+    // Responsables
+    bar('RESPONSABLE', y); y += 14; box(M, y, CW, 50);
+    [['En el Local', inf.rLocal || {}, 5], ['Actividad', inf.rAct || {}, 27]].forEach(([t, o, dy]) => {
+      put(t + ':', M + 8, y + dy + 1, 70, { b: 1, s: 8.5 }); fld('Nombre:', o.n, M + 80, y + dy, 190); fld('Cargo:', o.cargo, M + 278, y + dy, 120); fld('Tel.:', o.tel, M + 406, y + dy, CW - 414);
+    }); y += 58;
+    // Croquis (ocupa lo que queda de la hoja)
+    bar('CROQUIS', y); y += 14; const ch = H - 52 - y; box(M, y, CW, ch);
+    if (inf.croquis) {
+      try {
+        const bin = atob(String(inf.croquis).split(',')[1] || ''), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const img = await doc.embedJpg(bytes), k = Math.min((CW - 8) / img.width, (ch - 8) / img.height), iw = img.width * k, ih = img.height * k;
+        page.drawImage(img, { x: M + (CW - iw) / 2, y: H - y - 4 - ih - (ch - 8 - ih) / 2, width: iw, height: ih });
+      } catch (e) { put('(No se pudo incluir el croquis)', M + 8, y + 8, CW - 16, { s: 9 }); }
+    }
+    put('NOTA: Esta forma deberá ser acompañada por la Lista de participantes y una copia del Programa de la actividad.', M, H - 40, CW, { b: 1, s: 8 });
+    // Lista de participantes
+    page = doc.addPage([W, H]); y = 30;
+    put('AVISO DE SALIDA', M, y, CW, { b: 1, s: 15, c: 1 }); y += 20; put('LISTA DE PARTICIPANTES', M, y, CW, { b: 1, s: 12, c: 1 }); y += 22;
+    const tot = (inf.adultos || []).length + (inf.jovenes || []).length;
+    fld('TOTAL DE PARTICIPANTES:', String(tot), M, y, 230); fld('FECHA DE SALIDA:', fmtDate((inf.sal || {}).fecha || inf.fecha), M + 250, y, CW - 250); y += 24;
+    const nw = 150, cmw = CW / 2 - nw - 24;
+    const tabla = (titulo, hdr, items, minFilas, rhMax, numerar) => {
+      const filas = Math.max(minFilas, Math.ceil(items.length / 2)), avail = (H - 40 - y - 25) / filas;
+      const rh = Math.min(rhMax, avail); box(M, y, CW, 14, GR); put(titulo, M, y + 3, CW, { b: 1, s: 8.5, c: 1 }); y += 14;
+      for (let c = 0; c < 2; c++) { put(hdr, M + c * CW / 2 + 20, y + 1, nw, { b: 1, s: 7.5 }); put('CUM', M + c * CW / 2 + 22 + nw, y + 1, 60, { b: 1, s: 7.5 }); }
+      y += 11;
+      for (let c = 0; c < 2; c++) {
+        const x0 = M + c * CW / 2; page.drawLine({ start: { x: x0, y: H - y - 0 }, end: { x: x0, y: H - y - rh * filas }, thickness: .5 });
+        for (let i = 0; i < filas; i++) {
+          const n = c * filas + i, yy = y + i * rh, it = items[n];
+          page.drawRectangle({ x: x0, y: H - yy - rh, width: CW / 2, height: rh, borderColor: NG, borderWidth: .4 });
+          page.drawLine({ start: { x: x0 + 18 + nw, y: H - yy }, end: { x: x0 + 18 + nw, y: H - yy - rh }, thickness: .4 });
+          if (numerar) put(String(n + 1), x0 + 2, yy + (rh - 8) / 2, 14, { s: 7.5 });
+          if (it) { put(it.n, x0 + 20, yy + (rh - 8.5) / 2, nw - 4, { s: 8.5 }); put(it.cum, x0 + 22 + nw, yy + (rh - 8.5) / 2, cmw - 2, { s: 8 }); }
+        }
+      }
+      y += rh * filas + 6;
+    };
+    tabla('SCOUTERS / DIRIGENTES / ADULTOS', 'SCOUTER / DIRIGENTE', inf.adultos || [], 4, 17, false);
+    tabla('MUCHACHOS', 'NOMBRE SCOUT', inf.jovenes || [], 25, 17, true);
+    // Programa de la actividad (P6.3)
+    if (progBytes) {
+      const pd = await PDFDocument.load(progBytes, { ignoreEncryption: true }), pgs = await doc.copyPages(pd, pd.getPageIndices());
+      pgs.forEach(p => doc.addPage(p));
+    }
+    return doc;
+  }
+
+
 
   // Devuelve bytes del PDF. owner = {nombre,email}; getPhoto(id) -> dataUrl
   async function build(rec, owner, getPhoto) {
@@ -778,5 +879,7 @@ const PDFGen = (() => {
   async function buildInforme(info) { return (await pdfInforme(info)).save(); }
   async function buildInformeAnual(info) { return (await pdfInformeAnual(info)).save(); }
 
-  return { build, buildPractico, buildInforme, buildInformeAnual };
+  async function buildAviso(info, progBytes) { return (await pdfAviso(info, progBytes)).save(); }
+
+  return { build, buildPractico, buildInforme, buildInformeAnual, buildAviso };
 })();

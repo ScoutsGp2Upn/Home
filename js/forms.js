@@ -623,7 +623,7 @@ function renderPlan(d, path, ro) {
   if (cu.esp && !cu.espEje) h += `<p style="color:#b45309;font-size:12px;margin:2px 0">Falta una especialidad de tu eje (${esc(eje.simbolo)}).</p>`;
   h += `<label class="lbl" style="margin-top:12px">4. Aventura en la naturaleza</label><p style="font-size:12px;color:var(--mut);margin:0 0 4px">Sugerida para tu eje: ${esc(eje.aventuraSugerida)}</p><div>`;
   h += C.aventuras.map(a => btn('adv', a.nombre, a.nombre + ' (' + a.tipo + ')', p.aventura === a.nombre, C.color)).join('');
-  h += `</div><div class="fld"><label class="lbl">5. Evento deseable (alineado a tu eje; puede quedar en blanco)</label><input type="text" data-path="${path}.evento" value="${esc(p.evento)}"></div></div>`;
+  h += `</div><div class="fld"><label class="lbl">5. Evento deseable (alineado a tu eje; puede quedar en blanco)</label><textarea rows="1" class="ag" data-una="1" data-path="${path}.evento">${esc(p.evento)}</textarea></div></div>`;
   return h;
 }
 
@@ -701,7 +701,9 @@ function renderField(f, data, path, ro) {
     case 'title': return `<h3 class="sec-title">${esc(f.label)}</h3>`;
     case 'month': return `<div class="fld">${lab}${mesSelHtml('', val, path, dis)}</div>`;
     case 'cuat': return `<div class="fld">${lab}${cuatSelHtml('', data.pIni, path, dis)}<small style="display:block;color:var(--mut);margin-top:4px">${periodoErr(data.pIni, data.pFin) ? (data.pIni ? '⚠ Este ciclo tenía otro periodo: elige uno de los 3 ciclos del año.' : 'El nombre del ciclo se toma de este periodo. Sin él no se puede solicitar la validación.') : `<b>${esc(periodoTxt(data.pIni, data.pFin))}</b> · 4 meses`}</small></div>`;
-    case 'text': case 'date': case 'time':
+    case 'text':   // una línea que crece al escribir (se ve completo lo que se teclea, también en el celular)
+      return `<div class="fld">${lab}<textarea rows="1" class="ag" data-una="1" data-path="${path}"${dis}>${esc(val)}</textarea></div>`;
+    case 'date': case 'time':
       return `<div class="fld">${lab}<input type="${f.t}" data-path="${path}" value="${esc(val)}"${dis}></div>`;
     case 'textarea':
       return `<div class="fld">${lab}<textarea rows="${f.rows || 3}" data-path="${path}"${dis}>${esc(val)}</textarea></div>`;
@@ -724,7 +726,7 @@ function renderField(f, data, path, ro) {
             ${a.desc ? `<div style="font-size:12px;color:var(--mut);margin:2px 0 6px">${esc(a.desc)}</div>` : ''}
             <div style="display:grid;grid-template-columns:150px 1fr;gap:8px">
               <select data-path="${p}.e"${dis}><option value="">— avance —</option>${AVANCE_ESTADOS.map(o => `<option${o === a.e ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>
-              <input type="text" data-path="${p}.n" value="${esc(a.n)}" placeholder="¿Qué hice, aprendí o qué me faltó?"${dis}></div></div>`; }).join('')}</div>`;
+              <textarea rows="1" class="ag" data-una="1" data-path="${p}.n" placeholder="¿Qué hice, aprendí o qué me faltó?"${dis}>${esc(a.n)}</textarea></div></div>`; }).join('')}</div>`;
     }
     case 'nivel4': {   // una competencia con 4 respuestas abiertas (Identifico, Conozco, Aplico, Comparto)
       const q = [['i', 'Identifico', '¿Qué identifico de este ámbito?'], ['c', 'Conozco', '¿Qué conozco de este punto?'],

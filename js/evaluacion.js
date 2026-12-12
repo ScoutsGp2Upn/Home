@@ -98,7 +98,7 @@ function drawEvDetalle(r) {
     return `<div class="panel" style="margin:8px 0;padding:10px;border-left:4px solid ${bl.k ? C.color : '#94a3b8'}">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline"><b style="min-width:90px;color:var(--p);font-size:13px">${P.length ? esc(sesHoraTxt(hrs[i], bl)) : ''}</b><b style="flex:1;min-width:200px">${bl.k ? '📌 ' : ''}${esc(bl.act || '(sin nombre)')}</b>${bl.resp ? `<small style="color:var(--mut)">Resp.: ${esc(bl.resp)}</small>` : ''}</div>
       <div style="margin-top:6px">${EV_OPC.map(([k, l, col]) => `<button type="button" class="btn ${it.r === k ? '' : 'sec'}" data-ev-r="${k}" data-b="${esc(id)}"${ed ? '' : ' disabled'} style="padding:4px 12px;min-height:0;font-size:12px;border-radius:999px;margin:2px 4px 2px 0;${it.r === k ? `background:${col};border-color:${col};color:#fff;` : ''}">${l}</button>`).join('')}</div>
-      <input type="text" data-ev-n="${esc(id)}" value="${esc(it.n || '')}" placeholder="Comentario (opcional): qué funcionó, qué cambiarías"${ed ? '' : ' disabled'} style="margin-top:6px">
+      <textarea rows="1" class="ag" data-una="1" data-ev-n="${esc(id)}" placeholder="Comentario (opcional): qué funcionó, qué cambiarías"${ed ? '' : ' disabled'} style="margin-top:6px">${esc(it.n || '')}</textarea>
       ${it.r === 'noreal' ? `<label style="display:flex;gap:7px;align-items:center;font-size:13px;margin-top:6px"><input type="checkbox" data-ev-rep="${esc(id)}"${it.rep !== false ? ' checked' : ''}${ed ? '' : ' disabled'} style="width:auto"> Volver a sugerirla en el próximo programa${bl.k ? ' (es del ciclo)' : ''}</label>` : ''}</div>`;
   };
   const c = evCalc(items, ids);

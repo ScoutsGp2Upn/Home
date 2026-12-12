@@ -1,5 +1,5 @@
 // Service worker: permite abrir la app sin conexión (los datos viven en IndexedDB)
-const CACHE = 'bitacora-v45';
+const CACHE = 'bitacora-v46';
 const pad = n => String(n).padStart(2, '0');
 const ART = [
   ...Array.from({ length: 16 }, (_, i) => `assets/manada/m${pad(i + 1)}.png`), 'assets/manada/hero.png',
@@ -9,7 +9,7 @@ const ART = [
 ];
 const FILES = [
   './', 'index.html', 'css/styles.css', 'manifest.json',
-  'js/config.js', 'js/db.js', 'js/api.js', 'js/forms.js', 'js/catalogo.js', 'js/insignias.js', 'js/pdfmap.js', 'js/pdf.js', 'js/informe.js', 'js/evaluacion.js', 'js/app.js',
+  'js/config.js', 'js/db.js', 'js/api.js', 'js/forms.js', 'js/catalogo.js', 'js/insignias.js', 'js/pdfmap.js', 'js/pdf.js', 'js/informe.js', 'js/evaluacion.js', 'js/aviso.js', 'js/app.js',
   'lib/pdf-lib.min.js', 'assets/flor-de-lis.jpg', 'assets/logo-grupo.jpg',
   'pdfs/P3.3.1_Hoja_Caminata_v1.1.pdf', 'pdfs/P5.1_PlantillaEspecialidad_v2.0.pdf',
   'pdfs/P6.4_PlantillaActadeConsejodeNivel_v2.0.pdf', 'pdfs/P9.5_Plantilla_Formato_CiclodePrograma_2026V2.pdf',

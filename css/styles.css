@@ -44,6 +44,9 @@ input:disabled,textarea:disabled,select:disabled{background:#f3f3f6;color:#333;o
 .ods-btn.on{background:var(--c);color:#fff}.ods-btn.on b{background:#fff;color:var(--c)}
 .totals{position:sticky;bottom:64px;background:var(--p);color:#fff;border-radius:12px;padding:10px 14px;font-weight:700;display:flex;justify-content:space-around;gap:6px;flex-wrap:wrap;margin-top:14px}
 .new-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+/* Barra de módulos del scouter/administrador: se acomoda en renglones; en celular, 2 renglones con desplazamiento lateral */
+.tabbar{display:flex;flex-wrap:wrap;gap:6px}
+@media(max-width:700px){.tabbar{display:grid;grid-auto-flow:column;grid-template-rows:auto auto;grid-auto-columns:max-content;overflow-x:auto;-webkit-overflow-scrolling:touch}}
 .new-card{border:0;border-radius:14px;padding:14px 10px;color:#fff;text-align:left;font:inherit;background:var(--c);min-height:90px;cursor:pointer}
 .new-card b{display:block;font-size:16px}.new-card small{opacity:.9;font-size:12px}
 .rec{display:flex;gap:10px;align-items:center;background:#fff;border:1px solid var(--bd);border-left:6px solid var(--c);border-radius:12px;padding:12px;margin:8px 0;width:100%;text-align:left;font:inherit;cursor:pointer}

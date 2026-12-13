@@ -225,7 +225,7 @@ function scouterTabs() {
 function scouterTabBar(activeTab) {
   const tabs = [{ id: 'inicio', label: '🏠 Inicio' }, ...scouterTabs()];
   return `
-    <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:10px;margin-bottom:14px;border-bottom:1px solid var(--bd);-webkit-overflow-scrolling:touch">
+    <div class="tabbar" style="padding-bottom:10px;margin-bottom:14px;border-bottom:1px solid var(--bd)">
       ${tabs.map(t => `
         <button class="btn ${activeTab === t.id ? '' : 'sec'}" data-nav-tab="${t.id}" style="padding:7px 13px;font-size:13px;white-space:nowrap;font-weight:600;border-radius:10px">
           ${t.label}

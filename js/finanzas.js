@@ -171,7 +171,7 @@ const finStat = (l, v, c) => invStat(l, v, c);
 const finFila = (a, b, o = {}) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;${o.nb ? '' : 'border-bottom:1px solid #f0f1f3;'}"><span style="color:${o.b ? 'inherit' : 'var(--mut)'};${o.b ? 'font-weight:700' : ''}">${a}</span><strong style="color:${o.c || 'inherit'}">${b}</strong></div>`;
 
 function finResumen(R, B) {
-  const s = S.fin, T = R.T, y = R.y, vacio = !(s.movs || []).length;
+  const s = S.fin, T = R.T, y = R.y, vacio = !(s.movs || []).some(m => m.tipo !== 'anio' && m.tipo !== 'anula');
   const carga = vacio ? `<div class="panel" style="border-color:#2563eb;background:#eff6ff;margin-bottom:10px"><b>Carga inicial.</b> Todavía no hay movimientos. Si tienes el archivo <code>finanzas_inicial.json</code> (migración del sistema anterior), cárgalo una sola vez: el otro administrador lo valida con un solo botón.
     <div style="margin-top:8px"><input type="file" id="fin-file" accept=".json,application/json"></div></div>` : '';
   const sinCuota = !R.cfg ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">El año <b>${y}</b> todavía no tiene cuota anual definida. <button class="btn" data-fin-tab="anio" style="padding:4px 10px;font-size:12px;margin-left:6px">Definirla</button></div>` : '';

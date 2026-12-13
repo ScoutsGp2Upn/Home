@@ -135,8 +135,9 @@ async function finLeerDir() {
 }
 // El vencimiento de un adulto que se edita en Membresía (hoja Usuarios) manda sobre el del directorio cuando es más reciente
 function finVenceAdultos(personas, usuarios) {
-  const v = {}; (usuarios || []).forEach(u => { if (u.vence) v[invNorm(u.nombre || '')] = u.vence; });
-  return personas.map(p => { const x = p.adulto && v[invNorm(p.nombre || '')]; return x && x > (p.vence || '') ? { ...p, vence: x } : p; });
+  const k = t => invNorm(t).replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');   // sin acentos, mayúsculas ni espacios de más, y sin importar el orden de las palabras
+  const v = {}; (usuarios || []).forEach(u => { if (u.vence && (!v[k(u.nombre)] || u.vence > v[k(u.nombre)])) v[k(u.nombre)] = u.vence; });
+  return personas.map(p => { const x = p.adulto && v[k(p.nombre)]; return x && x > (p.vence || '') ? { ...p, vence: x } : p; });
 }
 async function viewFinanzas(tab) {
   setHeader(); app().className = 'wide';

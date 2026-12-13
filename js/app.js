@@ -492,7 +492,7 @@ function userModal(user = null) {
         </div>
         <div>
           <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">CUM (Clave Única de Membresía)</label>
-          <input type="text" id="nu_cum" placeholder="${isEditing && user.hasCum ? 'Dejar en blanco para mantener CUM actual' : 'Ej. MIC2610052'}">
+          <input type="text" id="nu_cum" placeholder="${isEditing && user.hasCum ? 'Dejar en blanco para mantener CUM actual' : 'Ej. MIC0000000'}">
         </div>
         <div>
           <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Fecha de nacimiento</label>

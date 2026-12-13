@@ -286,7 +286,7 @@ const API = (() => {
             if (!map[key].seccion && s.seccion) map[key].seccion = s.seccion;
             if (!map[key].fecha_nac && s.fecha_nac) map[key].fecha_nac = s.fecha_nac;
             if (!map[key].ingreso && s.ingreso) map[key].ingreso = s.ingreso;
-            if (!map[key].vence && s.vence) map[key].vence = s.vence;
+            if (s.vence && (!map[key].vence || s.vence > map[key].vence)) map[key].vence = s.vence;   // si una hoja quedó atrasada, manda el vencimiento más reciente
             if (s.hasCum) map[key].hasCum = true;
             if (s.rol) map[key].rol = s.rol;
             if (s.asignados && s.asignados.length) map[key].asignados = s.asignados;

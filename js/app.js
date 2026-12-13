@@ -630,6 +630,7 @@ function userModal(user = null) {
       });
       m.remove();
       toast(isEditing ? 'Integrante actualizado correctamente ✓' : 'Integrante registrado correctamente ✓', 3000);
+      S.scouts = [];   // la lista guardada ya no vale: se vuelve a leer del servidor para que el formulario muestre lo recién guardado
       viewScouter();
     } catch (err) {
       toast('Error al guardar: ' + err.message, 4000);

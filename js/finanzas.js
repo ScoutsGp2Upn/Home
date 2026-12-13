@@ -133,6 +133,11 @@ async function finLeerDir() {
   for (const sec of FIN_SECS) { try { const rs = await API.secGet(sec), r = rs.find(x => x.type === 'membresia'); if (r && r.data && (r.data.personas || []).length) return r.data.personas; } catch (e) { /* se prueba con otra sección */ } }
   return null;
 }
+// El vencimiento de un adulto que se edita en Membresía (hoja Usuarios) manda sobre el del directorio cuando es más reciente
+function finVenceAdultos(personas, usuarios) {
+  const v = {}; (usuarios || []).forEach(u => { if (u.vence) v[invNorm(u.nombre || '')] = u.vence; });
+  return personas.map(p => { const x = p.adulto && v[invNorm(p.nombre || '')]; return x && x > (p.vence || '') ? { ...p, vence: x } : p; });
+}
 async function viewFinanzas(tab) {
   setHeader(); app().className = 'wide';
   const s = S.fin = S.fin || { tab: 'resumen', anio: finYear(finHoy()), q: '', sec: 'todas', est: 'todos', form: null };
@@ -140,8 +145,8 @@ async function viewFinanzas(tab) {
   app().innerHTML = `${scouterTabBar('finanzas')}<div id="fin-body"><p class="empty">Cargando las finanzas, el directorio y las compras de inventario…</p></div>`;
   bindTabBarEvents();
   try {
-    const [g, inv, dir] = await Promise.all([API.grupoGet('finanzas'), API.grupoGet('inventario').catch(() => ({ movs: [] })), finLeerDir()]);
-    s.movs = g.movs; s.admins = g.admins; s.me = g.me; s.invMovs = inv.movs; s.personas = dir || [];
+    const [g, inv, dir, us] = await Promise.all([API.grupoGet('finanzas'), API.grupoGet('inventario').catch(() => ({ movs: [] })), finLeerDir(), API.scouts().catch(() => [])]);
+    s.movs = g.movs; s.admins = g.admins; s.me = g.me; s.invMovs = inv.movs; s.personas = finVenceAdultos(dir || [], us);
   } catch (e) {
     $('#fin-body').innerHTML = `<div class="panel"><b>No se pudo abrir Finanzas.</b><p class="empty" style="margin:6px 0 0">${esc(e.message)}</p><button class="btn" id="fin-reintentar" style="margin-top:10px">Reintentar</button></div>`;
     $('#fin-reintentar').onclick = () => viewFinanzas();

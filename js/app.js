@@ -860,7 +860,7 @@ function drawEditor() {
 function updateTotals() {
   const t = $('#totals'); if (!t || S.rec.type !== 'ciclo') return;
   const c = cicloTotals(S.rec.data);
-  t.innerHTML = `<span>En el local: ${c.local}</span><span>Fuera del local: ${c.fuera}</span><span>Total: ${c.total}</span>`;
+  t.innerHTML = `<span>En el local (ordinarias): ${c.local}</span><span>Fuera del local: ${c.fuera}</span><span>Total: ${c.total}</span>`;
 }
 
 // Listas de mes y año (mesSelHtml): arman 'AAAA-MM' en su campo oculto y avisan del cambio
@@ -930,6 +930,7 @@ function onField(e) {
   updateTotals(); scheduleSave();
   if (/senderos\.\d+\.sendero$/.test(p)) drawPhotos();
   if (p === 'organo') drawEditor();   // muestra u oculta "nombre de patrulla / equipo"
+  if (/^actividades\.\d+\.tipo$/.test(p) && S.rec.type === 'ciclo') drawEditor();   // el campamento pide hasta qué día dura
 }
 
 function onFormClick(e) {
@@ -959,6 +960,7 @@ function onFormClick(e) {
     setPath(S.rec.data, t.dataset.ods, arr); t.classList.toggle('on'); scheduleSave();
   } else if (t.dataset.add) {
     let arr = getPath(S.rec.data, t.dataset.add); if (!Array.isArray(arr)) { arr = []; setPath(S.rec.data, t.dataset.add, arr); }
+    if (S.rec.type === 'ciclo' && t.dataset.add === 'actividades') while (arr.length < CICLO_FILAS) arr.push({});   // los primeros renglones ya se muestran: la nueva va después
     arr.push(S.rec.type === 'caminata' && t.dataset.add === 'senderos' ? { sendero: senderoPorDefecto(S.rec.data) } : {});
     scheduleSave(); drawEditor();
   } else if (t.dataset.del) {
@@ -1066,10 +1068,36 @@ async function doPdf() {
 
 // 1. CALENDARIO: se llena solo con los programas de cada sección (fecha, hora de inicio, tipo, lugar y eje temático). El scouter ve las 4 secciones; el joven, la suya.
 const CAL_SECS = ['Manada', 'Tropa', 'Comunidad', 'Clan'];
-// Columnas del calendario del scouter: las 4 secciones y "Grupo" = Scouters y Dirigentes (consejo de grupo, juntas de scouters...; las agrega un administrador y las ven todos los scouters)
-const CAL_COLS = [...CAL_SECS, 'Grupo'];
-const calMeta = x => x === 'Grupo' ? { color: '#5b21b6', nombre: 'Scouters y Dirigentes' } : CATALOGO[x];
+// Columnas del calendario del scouter: las 4 secciones, "Grupo" = Scouters y Dirigentes (consejo de grupo, juntas de scouters...) y "Provincia" (fechas que marca la provincia/estado).
+// Las dos últimas las agrega un administrador y las ven todos los scouters.
+const CAL_COLS = [...CAL_SECS, 'Grupo', 'Provincia'];
+const calMeta = x => x === 'Grupo' ? { color: '#5b21b6', nombre: 'Scouters y Dirigentes' } : x === 'Provincia' ? { color: '#0f766e', nombre: 'Provincia' } : CATALOGO[x];
 const CAL_GRUPO_COL = { bg: '#ede9fe', c: '#5b21b6', bd: '#c4b5fd' };
+const CAL_PROV_COL = { bg: '#ccfbf1', c: '#0f766e', bd: '#5eead4' };
+const CAL_ORD_COL = { bg: '#f8fafc', c: '#64748b', bd: '#e2e8f0' };
+const calEsGP = x => x === 'Grupo' || x === 'Provincia';
+const calPuedeSec = sec => { const u = me(); return !!u && u.rol === 'scouter' && !!API.secEscribe(u, sec); };
+// De dónde sale el periodo de un ciclo a partir de su id ('_2027-ENE' o '_2027-ENE-B' -> { ini:'2027-01', fin:'2027-04' })
+const calPerDeCid = cid => { const m = /^_?(\d{4})-([A-Z]{3})/.exec(String(cid || '')), i = m ? MESES_ABR.indexOf(m[2]) : -1; if (i < 0) return null; const ini = m[1] + '-' + String(i + 1).padStart(2, '0'); return { ini, fin: mesMas(ini, 3) }; };
+// Salida de la sección (sirve para ver qué secciones coinciden un día): campamento o salida del programa, y campamento, excursión o cine del ciclo
+const calFuera = e => e.k === 'ord' ? false : e.k === 'ciclo' ? ['Campamento', 'Excursión', 'Salida al cine'].includes(e.tipo) : ['Campamento', 'Salida'].includes(e.tipo);
+// Une lo que llega de calPublico (programas, actividades de Scouters/Provincia y calendario del ciclo de cada sección) en filas por día:
+// las actividades del ciclo se reparten por los días que cubren; si la sección ya hizo un programa ese día, el programa manda; los sábados del ciclo aprobado sin actividad son «Actividad ordinaria».
+// extra = [{sec, cid, per}]: ciclos aprobados de los que se sabe el periodo aunque no tengan actividades.
+function calPrep(raw, extra) {
+  const progs = raw.filter(e => !e.k && e.fecha && !calEsGP(e.sec)), tieneProg = (sec, f) => progs.some(p => p.sec === sec && p.fecha === f);
+  const out = [], ciclos = new Map();
+  (extra || []).forEach(x => ciclos.set(x.sec + '|' + x.cid, { sec: x.sec, cid: x.cid, per: x.per, items: [] }));
+  raw.forEach(e => {
+    if (!e.fecha) return;
+    if (e.k === 'ciclo') {
+      if (e.estado === 'aprobado') { const k = e.sec + '|' + e.cid; if (!ciclos.has(k)) ciclos.set(k, { sec: e.sec, cid: e.cid, per: calPerDeCid(e.cid), items: [] }); ciclos.get(k).items.push({ f: e.fecha, ff: e.ff }); }
+      calDiasDe({ f: e.fecha, ff: e.ff }).forEach(d => { if (!tieneProg(e.sec, d)) out.push({ ...e, fecha: d, f0: e.fecha, cont: d !== e.fecha }); });
+    } else out.push(e.sec === 'Grupo' && e.cat === 'prov' ? { ...e, sec: 'Provincia' } : e);
+  });
+  ciclos.forEach(c => { if (c.per) calOrdinarias(c.items, c.per).forEach(f => { if (!tieneProg(c.sec, f)) out.push({ sec: c.sec, id: 'ord|' + c.cid + '|' + f, k: 'ord', fecha: f, tipo: CAL_ORD, cid: c.cid, estado: 'aprobado', hora: '', lugar: '', eje: '', titulo: '' }); }); });
+  return out;
+}
 const calEsAdmin = () => { const u = me(); return !!u && u.rol === 'scouter' && ((u.asignados || []).indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com'); };
 const calDeSesion = (sec, r) => { const d = r.data || {}; return { sec, id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: d.tipo || 'Reunión', lugar: d.lugar || '', eje: (d.prog && d.prog.eje) || '', estado: (r.asis && r.asis.estado) || 'borrador' }; };
 const calTipoCol = t => t === 'Salida' || t === 'Campamento' ? { bg: '#ffedd5', c: '#9a3412', bd: '#fdba74' } : t === 'Servicio' ? { bg: '#f3e8ff', c: '#6b21a8', bd: '#d8b4fe' } : t === 'Otro' ? { bg: '#e0f2fe', c: '#0369a1', bd: '#7dd3fc' } : { bg: '#f0fdf4', c: '#166534', bd: '#86efac' };
@@ -1084,8 +1112,9 @@ function calInicia(eventos) {
     const ms = [...new Set(eventos.filter(e => e.fecha.startsWith(S.calAnio + '-')).map(calMesDe))].sort((x, y) => x - y);
     S.calMeses = ms.length ? ms : [Number(hoy.slice(5, 7))];
   }
-  if (!S.calSecs) S.calSecs = { Manada: true, Tropa: true, Comunidad: true, Clan: true, Grupo: true };
+  if (!S.calSecs) S.calSecs = { Manada: true, Tropa: true, Comunidad: true, Clan: true, Grupo: true, Provincia: true };
   if (S.calSecs.Grupo === undefined) S.calSecs.Grupo = true;
+  if (S.calSecs.Provincia === undefined) S.calSecs.Provincia = true;
 }
 function calFiltrados(eventos, scouter) {
   const q = (S.calQ || '').toLowerCase().trim();
@@ -1094,7 +1123,7 @@ function calFiltrados(eventos, scouter) {
     .sort((x, y) => x.fecha.localeCompare(y.fecha) || (x.hora || '').localeCompare(y.hora || ''));
 }
 function calControlesHtml(eventos, scouter) {
-  const cuenta = m => eventos.filter(e => e.fecha.startsWith(S.calAnio + '-') && calMesDe(e) === m && (!scouter || S.calSecs[e.sec])).length;
+  const cuenta = m => eventos.filter(e => e.k !== 'ord' && e.fecha.startsWith(S.calAnio + '-') && calMesDe(e) === m && (!scouter || S.calSecs[e.sec])).length;
   const todos = MESES_LARGO.every((_, i) => S.calMeses.includes(i + 1));
   return `<div class="panel" style="margin-bottom:12px;padding:12px">
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
@@ -1106,7 +1135,7 @@ function calControlesHtml(eventos, scouter) {
       ${MESES_LARGO.map((m, i) => { const on = S.calMeses.includes(i + 1), n = cuenta(i + 1); return `<button class="btn ${on ? '' : 'sec'}" data-cal-mes="${i + 1}" style="padding:3px 9px;font-size:12px;border-radius:12px;white-space:nowrap;${on ? 'background:var(--p);color:#fff' : 'color:var(--mut)'}">${on ? '✓ ' : ''}${m}${n ? ` <small>(${n})</small>` : ''}</button>`; }).join('')}</div>
     ${scouter ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--bd);padding-top:8px;margin-top:6px"><span style="font-size:12px;font-weight:700">Secciones:</span>
       ${CAL_COLS.map(x => `<label style="display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input type="checkbox" data-cal-sec="${x}"${S.calSecs[x] ? ' checked' : ''}><span style="background:${calMeta(x).color};color:${x === 'Manada' ? '#422006' : '#fff'};padding:2px 8px;border-radius:4px;font-weight:700">${x === 'Grupo' ? 'Scouters y Dirigentes' : x}</span></label>`).join('')}
-      <small style="color:var(--mut)">Los programas en borrador se ven atenuados.</small></div>` : ''}</div>`;
+      <small style="color:var(--mut)">Los programas en borrador y las actividades del ciclo aún sin aprobar (punteado) se ven atenuados.</small></div>` : ''}</div>`;
 }
 const CAL_TH = 'padding:8px 10px;font-size:12px;font-weight:700;border:1px solid #cbd5e1;';
 function calTablaHtml(eventos, scouter) {
@@ -1116,19 +1145,27 @@ function calTablaHtml(eventos, scouter) {
     const hoy = isoLocal(new Date());
     return `<div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden"><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;text-align:left;min-width:520px">
       <thead><tr style="background:#f8fafc"><th style="${CAL_TH}">Fecha</th><th style="${CAL_TH}">Hora de inicio</th><th style="${CAL_TH}">Tipo</th><th style="${CAL_TH}">Lugar</th><th style="${CAL_TH}">Eje temático</th></tr></thead><tbody>
-      ${evs.map((e, i) => { const k = calTipoCol(e.tipo), pas = e.fecha < hoy; return `<tr style="background:${i % 2 ? '#fcfcfd' : '#fff'};${pas ? 'opacity:.6' : ''}"><td style="${td}font-weight:700">${esc(sesFechaTxt(e.fecha))}</td><td style="${td}">${esc(e.hora || '—')}</td><td style="${td}"><span class="badge" style="background:${k.bg};color:${k.c}">${esc(e.tipo)}</span></td><td style="${td}">${esc(e.lugar || '—')}</td><td style="${td}">${esc(e.eje || '—')}</td></tr>`; }).join('')}
+      ${evs.map((e, i) => { const ci = e.k === 'ciclo', od = e.k === 'ord', k = od ? CAL_ORD_COL : ci ? calTipoCol(CAL_A_SES[e.tipo] || 'Otro') : calTipoCol(e.tipo), pas = e.fecha < hoy;
+        return `<tr style="background:${i % 2 ? '#fcfcfd' : '#fff'};${pas ? 'opacity:.6' : ''}"><td style="${td}font-weight:700">${esc(sesFechaTxt(e.fecha))}</td><td style="${td}">${esc(e.hora || '—')}</td><td style="${td}"><span class="badge" style="background:${k.bg};color:${k.c}">${ci ? esc((CAL_ICO[e.tipo] || '') + ' ' + e.tipo) : esc(e.tipo)}${ci && e.cont ? ' (continúa)' : ''}</span></td><td style="${td}">${esc(e.lugar || (ci && e.titulo) || (od ? 'Local scout' : '—'))}</td><td style="${td}">${esc(e.eje || '—')}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
   }
   const cols = CAL_COLS.filter(x => S.calSecs[x]), fechas = [...new Set(evs.map(e => e.fecha))];
-  const dup = []; evs.forEach(e => { if (e.sec !== 'Grupo' && evs.filter(o => o.sec === e.sec && o.fecha === e.fecha).length > 1 && !dup.some(d => d.sec === e.sec && d.fecha === e.fecha)) dup.push(e); });
-  const celda = es => !es.length ? `<td style="${td}background:#fff;color:#94a3b8;text-align:center">-</td>` : `<td style="${td}line-height:1.35">${es.map(e => { const g = e.sec === 'Grupo', k = g ? CAL_GRUPO_COL : calTipoCol(e.tipo), bor = !g && e.estado === 'borrador', ed = g && calEsAdmin();
-    return `<div data-cal-ev="${esc(e.sec)}"${ed ? ` data-cal-grupo="${esc(e.id)}" title="Toca para editar"` : ''} style="background:${k.bg};color:${k.c};border:1px ${bor ? 'dashed' : 'solid'} ${k.bd};border-radius:5px;padding:3px 6px;margin:2px 0;${bor ? 'opacity:.5;' : ''}${ed ? 'cursor:pointer;' : ''}"><b>${esc(e.hora || '')}${e.hora ? ' · ' : ''}${esc(g ? e.titulo : e.tipo)}</b>${e.lugar ? ' · ' + esc(e.lugar) : ''}${e.eje ? `<br><small>Eje: ${esc(e.eje)}</small>` : ''}${g && e.notas ? `<br><small>${esc(e.notas)}</small>` : ''}${bor ? ' <small>(borrador)</small>' : ''}${!g && es.length > 1 ? ' <b style="color:#b45309">⚠ repetido</b>' : ''}</div>`; }).join('')}</td>`;
+  const dup = []; evs.forEach(e => { if (!e.k && !calEsGP(e.sec) && evs.filter(o => !o.k && o.sec === e.sec && o.fecha === e.fecha).length > 1 && !dup.some(d => d.sec === e.sec && d.fecha === e.fecha)) dup.push(e); });
+  const celda = es => !es.length ? `<td style="${td}background:#fff;color:#94a3b8;text-align:center">-</td>` : `<td style="${td}line-height:1.35">${es.map(e => {
+    const g = calEsGP(e.sec), ci = e.k === 'ciclo', od = e.k === 'ord', k = g ? (e.sec === 'Provincia' ? CAL_PROV_COL : CAL_GRUPO_COL) : od ? CAL_ORD_COL : ci ? calTipoCol(CAL_A_SES[e.tipo] || 'Otro') : calTipoCol(e.tipo);
+    const bor = (!g && !ci && !od && e.estado === 'borrador') || (ci && e.estado !== 'aprobado'), ed = g && calEsAdmin(), edc = (od || (ci && e.estado === 'aprobado')) && calPuedeSec(e.sec);
+    const attr = ed ? ` data-cal-grupo="${esc(e.id)}" title="Toca para editar"` : edc ? (od ? ` data-cal-ord="${esc(e.fecha)}" data-cid="${esc(e.cid)}" data-sec="${esc(e.sec)}" title="Toca para planear una actividad este día"` : ` data-cal-ciclo="${esc(e.id)}" data-cid="${esc(e.cid)}" data-sec="${esc(e.sec)}" title="Toca para cambiar la fecha, editar o quitar"`) : '';
+    const cuerpo = g ? `<b>${esc(e.hora || '')}${e.hora ? ' · ' : ''}${esc(e.titulo)}</b>${e.lugar ? ' · ' + esc(e.lugar) : ''}${e.notas ? `<br><small>${esc(e.notas)}</small>` : ''}`
+      : od ? '<small>Actividad ordinaria · local</small>'
+      : ci ? `<b>${esc((CAL_ICO[e.tipo] || '') + ' ' + e.tipo)}</b>${e.titulo ? ' – ' + esc(e.titulo) : ''}${e.ff && e.ff > e.f0 ? `<br><small>${e.cont ? '(continúa) ' : ''}${esc(calRangoTxt({ f: e.f0, ff: e.ff }))}</small>` : ''}${e.estado !== 'aprobado' ? ` <small>(${esc(CAL_EST[e.estado] || e.estado)})</small>` : ''}`
+      : `<b>${esc(e.hora || '')}${e.hora ? ' · ' : ''}${esc(e.tipo)}</b>${e.lugar ? ' · ' + esc(e.lugar) : ''}${e.eje ? `<br><small>Eje: ${esc(e.eje)}</small>` : ''}${bor ? ' <small>(borrador)</small>' : ''}${es.filter(x => !x.k).length > 1 ? ' <b style="color:#b45309">⚠ repetido</b>' : ''}`;
+    return `<div data-cal-ev="${esc(e.sec)}"${attr} style="background:${k.bg};color:${k.c};border:1px ${bor ? 'dashed' : 'solid'} ${k.bd};border-radius:5px;padding:${od ? '1px 6px' : '3px 6px'};margin:2px 0;${bor ? 'opacity:.5;' : ''}${ed || edc ? 'cursor:pointer;' : ''}">${cuerpo}</div>`; }).join('')}</td>`;
   return `${dup.length ? `<div class="hint" style="background:#fef3c7;color:#92400e;margin-bottom:8px">⚠ <b>Programas repetidos el mismo día:</b> ${dup.map(e => `${esc(e.sec)} (${esc(sesFechaTxt(e.fecha))})`).join(' · ')}. Revisa si uno sobra.</div>` : ''}
     <div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;max-height:75vh"><table style="width:100%;border-collapse:collapse;text-align:left;min-width:${300 + cols.length * 170}px">
       <thead style="position:sticky;top:0;z-index:2"><tr><th style="${CAL_TH}background:#f8fafc;text-align:center;width:70px">Mes</th><th style="${CAL_TH}background:#f8fafc;text-align:center;width:85px">Día</th><th style="${CAL_TH}background:#f8fafc;text-align:center;width:45px">FEC</th>
         ${cols.map(x => `<th style="${CAL_TH}background:${calMeta(x).color};color:${x === 'Manada' ? '#422006' : '#fff'};min-width:160px">${esc(calMeta(x).nombre || x)}</th>`).join('')}</tr></thead><tbody>
-      ${fechas.map((f, i) => { const camp = cols.filter(x => x !== 'Grupo' && evs.some(e => e.sec === x && e.fecha === f && (e.tipo === 'Campamento' || e.tipo === 'Salida'))).length >= 2;
-        return `<tr style="background:${camp ? '#fffbeb' : i % 2 ? '#fcfcfd' : '#fff'}"><td style="${td}font-weight:700;text-align:center;background:#f8fafc">${esc(MESES_LARGO[Number(f.slice(5, 7)) - 1].toUpperCase())}</td><td style="${td}text-align:center">${esc(calDiaTxt(f))}</td><td style="${td}font-size:13px;font-weight:800;color:var(--p);text-align:center;background:#f1f5f9">${Number(f.slice(8, 10))}</td>
+      ${fechas.map((f, i) => { const nF = CAL_SECS.filter(x => evs.some(e => e.sec === x && e.fecha === f && calFuera(e))).length, camp = nF >= 2;
+        return `<tr style="background:${camp ? '#fffbeb' : i % 2 ? '#fcfcfd' : '#fff'}"><td style="${td}font-weight:700;text-align:center;background:#f8fafc">${esc(MESES_LARGO[Number(f.slice(5, 7)) - 1].toUpperCase())}</td><td style="${td}text-align:center">${esc(calDiaTxt(f))}</td><td style="${td}font-size:13px;font-weight:800;color:var(--p);text-align:center;background:#f1f5f9" ${nF === 4 ? 'title="Las 4 secciones coinciden este día"' : ''}>${Number(f.slice(8, 10))}${nF === 4 ? ' ⭐' : ''}</td>
         ${cols.map(x => celda(evs.filter(e => e.sec === x && e.fecha === f))).join('')}</tr>`; }).join('')}
       </tbody></table></div></div>`;
 }
@@ -1144,12 +1181,32 @@ function calPintar(el, eventos, scouter, aviso) {
   on('[data-cal-nada]', () => { S.calMeses = []; re(); });
   el.querySelectorAll('[data-cal-sec]').forEach(c => { c.onchange = () => { S.calSecs[c.dataset.calSec] = c.checked; re(); }; });
 }
+// Calendario de Provincia 2027 (Michoacán), tomado de la lámina oficial: [inicio, fin, actividad, lugar]. Sin fecha definida (no se cargan): Reunión de clanes (mayo), Punta de flecha comunidad (julio), Punta de flecha tropa (agosto), Carrera (septiembre, sujeta a disponibilidad) y Campamento de provincia (octubre, por definir).
+const PROV_2027 = [['2027-01-30', '2027-01-31', 'Foros de provincia', 'Uruapan'], ['2027-02-13', '', 'COP'], ['2027-02-21', '', 'Desfile y latas, renovación de la promesa'], ['2027-02-27', '2027-02-28', 'Curso formación posterior Fantasía creativa'],
+  ['2027-03-06', '', 'Actividad por el 8 M'], ['2027-04-02', '2027-04-04', 'Punta de Flecha de Clan'], ['2027-04-17', '2027-04-18', 'Curso de inducción en línea'], ['2027-05-16', '', 'COP'], ['2027-05-29', '', 'Reunión de la peña de la paz'],
+  ['2027-06-12', '2027-06-13', 'Descubriendo scout del mundo'], ['2027-06-26', '', 'Michoacán Polonia'], ['2027-07-11', '', 'Carrera de botargas (gpo. 11)'], ['2027-08-15', '', 'COP'], ['2027-08-28', '2027-08-29', 'Curso formación posterior'],
+  ['2027-09-12', '', 'Lotería viviente (gpo. 4 M)'], ['2027-09-18', '', 'Kermesse y Reunión de Gilwell'], ['2027-10-02', '', 'Piel de Sherekhan'], ['2027-10-10', '', 'Día rover'], ['2027-10-15', '2027-10-17', 'Jota-Joti Michoacán Polonia'],
+  ['2027-11-27', '', 'COP'], ['2027-11-28', '', 'Asambleas de provincia'], ['2027-12-04', '', 'Festejo Insignias Finales'], ['2027-12-11', '', 'Cierre de administración']];
+// Una fecha de Provincia por cada día (un evento de varios días ocupa cada uno); el id es fijo, así que volver a cargarlo no duplica nada.
+const calProvLista = () => PROV_2027.flatMap(([a, b, titulo, lugar]) => calDiasDe({ f: a, ff: b }).map((f, i, d) => ({ id: 'evt_prov27_' + f.replace(/-/g, ''), data: { titulo, fecha: f, hora: '', lugar: lugar || '', notas: d.length > 1 ? 'Día ' + (i + 1) + ' de ' + d.length : '', cat: 'prov' } })));
+async function calCargaProv(hecho) {
+  const lista = calProvLista();
+  if (!confirm(`Se cargarán ${lista.length} fechas del Calendario de Provincia 2027 en las 4 secciones. Si ya las cargaste antes, se actualizan (no se duplican) y las que hayas eliminado vuelven a aparecer. ¿Continuar?`)) return;
+  let hechos = 0, fallas = 0;
+  const cola = lista.slice(), obrero = async () => { while (cola.length) { const r = cola.shift(); try { const x = await API.grupoEvento('put', { id: r.id, type: 'evento', data: r.data }); if (x.fallas.length) fallas++; } catch (e) { fallas++; } toast(`Cargando calendario de Provincia… ${++hechos}/${lista.length}`, 1500); } };
+  await Promise.all([obrero(), obrero(), obrero()]);
+  S.calForzar = { y: 2027, m: 1 };
+  toast(fallas ? `Se cargó con ${fallas} fecha(s) con fallas. Vuelve a pulsar el botón para completarlas.` : `Calendario de Provincia 2027 cargado ✓ (${lista.length} fechas)`, fallas ? 6000 : 3500);
+  hecho();
+}
+
 // Alta, edición y baja de una actividad de Scouters y Dirigentes (solo administradores). Se comparte con los scouters de las 4 secciones.
-function calGrupoDialog(ev, hecho) {
-  const SUG = ['Consejo de grupo', 'Junta de scouters Manada', 'Junta de scouters Tropa', 'Junta de scouters Comunidad', 'Junta de scouters Clan', 'Junta de Comité de Grupo', 'Capacitación de scouters'];
-  const m = document.createElement('div'); m.className = 'modal';
-  m.innerHTML = `<div class="box"><h3 style="margin-top:0">${ev ? 'Editar' : 'Nueva'} actividad de Scouters y Dirigentes</h3>
-    <p style="margin:0 0 8px;font-size:13px;color:var(--mut)">Se verá en el calendario de todos los scouters de las 4 secciones. Los jóvenes no la ven.</p>
+function calGrupoDialog(ev, hecho, cat) {
+  const SUG = ['Consejo de grupo', 'Junta de scouters Manada', 'Junta de scouters Tropa', 'Junta de scouters Comunidad', 'Junta de scouters Clan', 'Junta de Comité de Grupo', 'Capacitación de scouters', 'Campamento provincial', 'Consejo de provincia'];
+  const m = document.createElement('div'), esProv = ev ? ev.sec === 'Provincia' : cat === 'prov'; m.className = 'modal';
+  m.innerHTML = `<div class="box"><h3 style="margin-top:0">${ev ? 'Editar' : 'Nueva'} ${esProv ? 'fecha de Provincia' : 'actividad de Scouters y Dirigentes'}</h3>
+    <p style="margin:0 0 8px;font-size:13px;color:var(--mut)">Se verá en el calendario de todos los scouters de las 4 secciones. Los jóvenes no la ven. Las fechas de Provincia no obligan al grupo: sirven para tenerlas claras al planear el ciclo.</p>
+    <label class="lbl">Tipo</label><select id="cg-c"><option value=""${esProv ? '' : ' selected'}>Scouters y Dirigentes (del grupo)</option><option value="prov"${esProv ? ' selected' : ''}>Provincia / Estado</option></select>
     <label class="lbl">Actividad</label><input id="cg-t" list="cg-sug" maxlength="80" placeholder="Ej. Consejo de grupo" value="${esc(ev ? ev.titulo : '')}"><datalist id="cg-sug">${SUG.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <label class="lbl">Fecha</label><input type="date" id="cg-f" value="${esc(ev ? ev.fecha : '')}">
     <label class="lbl">Hora de inicio</label><input type="time" id="cg-h" value="${esc(ev ? ev.hora : '')}">
@@ -1171,7 +1228,7 @@ function calGrupoDialog(ev, hecho) {
     const titulo = $('#cg-t', m).value.trim(), fecha = $('#cg-f', m).value;
     if (!titulo) return toast('Escribe el nombre de la actividad');
     if (!fecha) return toast('Elige la fecha');
-    fin('put', { id: ev ? ev.id : 'evt_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'evento', data: { titulo, fecha, hora: $('#cg-h', m).value, lugar: $('#cg-l', m).value.trim(), notas: $('#cg-n', m).value.trim() } }, fecha);
+    fin('put', { id: ev ? ev.id : 'evt_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'evento', data: { titulo, fecha, hora: $('#cg-h', m).value, lugar: $('#cg-l', m).value.trim(), notas: $('#cg-n', m).value.trim(), cat: $('#cg-c', m).value } }, fecha);
   };
   const d = $('#cg-del', m); if (d) d.onclick = () => { if (confirm('¿Eliminar esta actividad del calendario de todos los scouters?')) fin('del', { id: ev.id, data: {} }, null); };
 }
@@ -1182,17 +1239,51 @@ async function viewCalendario() {
   app().innerHTML = `${scouterTabBar('calendario')}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <div><h2 style="margin:0">Calendario de actividades</h2><small style="color:var(--mut)">Se llena solo con los programas de cada sección: fecha, hora de inicio, tipo, lugar y eje temático.</small></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">${calEsAdmin() ? '<button class="btn" id="btnGrupoEv" style="padding:7px 12px;font-size:13px">➕ Actividad de Scouters y Dirigentes</button>' : ''}<button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${calEsAdmin() ? '<button class="btn" id="btnGrupoEv" style="padding:7px 12px;font-size:13px">➕ Actividad de Scouters y Dirigentes</button><button class="btn" id="btnProvEv" style="padding:7px 12px;font-size:13px;background:#0f766e;border-color:#0f766e">🔷 Fecha de Provincia</button><button class="btn sec" id="btnProvCarga" style="padding:7px 12px;font-size:13px">📥 Cargar calendario de Provincia 2027</button>' : ''}<button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button></div></div>
     <div id="cal-main"><p class="empty">Cargando el calendario…</p></div>`;
   bindTabBarEvents();
   $('#btnExportCal').onclick = () => window.print();
   const nb = $('#btnGrupoEv'); if (nb) nb.onclick = () => calGrupoDialog(null, viewCalendario);
+  const np = $('#btnProvEv'); if (np) np.onclick = () => calGrupoDialog(null, viewCalendario, 'prov');
+  const nc = $('#btnProvCarga'); if (nc) nc.onclick = () => calCargaProv(viewCalendario);
+  // los periodos de los ciclos aprobados de las secciones que este scouter edita se piden al mismo tiempo (así se ven sus sábados ordinarios aunque el ciclo aún no tenga actividades)
+  const extra = [], pExtra = Promise.all(CAL_SECS.filter(calPuedeSec).map(async sec => { try { calVigentes(await API.secGet(sec)).forEach(v => { if (v.per) extra.push({ sec, cid: v.suf, per: v.per }); }); } catch (e) {} }));
   let r;
   try { r = await API.calPublico(); } catch (e) { const el = $('#cal-main'); if (el) el.innerHTML = `<p class="empty">No se pudo cargar el calendario: ${esc(e.message)}</p>`; return; }
+  await pExtra;
   const el = $('#cal-main'); if (!el) return;
-  const evs = r.eventos.filter(e => e.fecha);
-  el.onclick = ev => { const g = ev.target.closest('[data-cal-grupo]'); if (g && calEsAdmin()) calGrupoDialog(evs.find(x => x.id === g.dataset.calGrupo), viewCalendario); };
+  const raw = r.eventos.filter(e => e.fecha).map(e => e.sec === 'Grupo' && e.cat === 'prov' ? { ...e, sec: 'Provincia' } : e), evs = calPrep(raw, extra);
+  el.onclick = ev => {
+    const g = ev.target.closest('[data-cal-grupo]'); if (g && calEsAdmin()) return calGrupoDialog(evs.find(x => x.id === g.dataset.calGrupo), viewCalendario);
+    const c = ev.target.closest('[data-cal-ciclo]'), o = ev.target.closest('[data-cal-ord]');
+    if (c) { const e = evs.find(x => x.id === c.dataset.calCiclo); if (e) calCicloEditar({ sec: c.dataset.sec, cid: c.dataset.cid, itemId: String(e.id).split('|')[2], fecha: e.f0 }, raw); }
+    else if (o) calCicloEditar({ sec: o.dataset.sec, cid: o.dataset.cid, itemId: '', fecha: o.dataset.calOrd }, raw);
+  };
   calPintar(el, evs, true, r.fallas && r.fallas.length ? `<div class="hint" style="background:#fee2e2;color:#991b1b;margin-bottom:8px">⚠ No se pudo leer el calendario de: <b>${esc(r.fallas.join(', '))}</b>. Se muestran las demás secciones.</div>` : '');
+}
+// Mover, editar, quitar o agregar una actividad del calendario del ciclo ya aprobado (desde el Calendario general). Los ajustes se guardan en 'calciclo_<ciclo>' y no vuelven a pasar por la Mesa.
+// o = { sec, cid, itemId ('' = actividad nueva ese día), fecha }; raw = eventos de calPublico (para mostrar qué hay ese día en otras secciones, Provincia y Grupo)
+async function calCicloEditar(o, raw) {
+  const { sec, cid } = o;
+  let recs; try { recs = await API.secGet(sec); } catch (e) { return toast('No se pudo leer el calendario de ' + sec + ': ' + e.message, 5000); }
+  const v = calVigentes(recs).find(x => x.suf === cid);
+  if (!v) return toast('No se encontró el ciclo aprobado de ' + sec + '. Recarga el calendario.', 4500);
+  const item = o.itemId ? v.items.find(i => String(i.id || i.f) === o.itemId) : null;
+  if (o.itemId && !item) { toast('Esa actividad ya cambió: se recargó el calendario.', 4500); return viewCalendario(); }
+  const guardar = async (lista, f) => {
+    const ex = recs.find(x => x.id === 'calciclo' + cid && !x.deleted);
+    try {
+      const j = await API.secPut(sec, { id: 'calciclo' + cid, type: 'calciclo', status: 'open', data: { periodo: v.per, items: calOrdenar(lista) }, baseUpdated: ex ? ex.updated : 0 }, CID);
+      if (j.locked) return toast(`${j.by} está editando este ciclo en este momento.`, 4500);
+      if (j.conflict) { toast('Otro scouter cambió el calendario de este ciclo: se recargó. Vuelve a intentarlo.', 5000); return viewCalendario(); }
+      S.calForzar = { y: +f.slice(0, 4), m: +f.slice(5, 7) };
+      toast('Calendario actualizado ✓ (las otras secciones lo ven en unos 5 min)', 4000); viewCalendario();
+    } catch (e) { toast(e.message, 5000); }
+  };
+  const cruce = calCruce(raw, sec), f0 = item ? item.f : o.fecha;
+  calItemDialog({ item, fecha: o.fecha, per: v.per, info: calDiaInfo(f0, cruce),
+    onSave: n => guardar(item ? v.items.map(i => i === item ? n : i) : [...v.items, n], n.f),
+    onDel: () => guardar(v.items.filter(i => i !== item), item.f) });
 }
 
 // 2. PROGRAMA SEMANAL
@@ -1260,6 +1351,7 @@ const normTxt = s => String(s || '').trim().toLowerCase().normalize('NFD').repla
 // Identifica esta pestaña para el bloqueo de edición (dos pestañas del mismo scouter también se bloquean entre sí)
 const CID = Math.random().toString(36).slice(2) + Date.now().toString(36);
 const consFinal = () => (S.cons && S.cons.fin ? [...S.cons.fin] : []);
+const consCalDe = d => (d && d.data && Array.isArray(d.data.calendario)) ? d.data.calendario : null;   // calendario de la sección guardado en el ciclo (null = aún no se arma)
 const consGuardar = (sec, a) => { const c = S.cons; c.fin = a; clearTimeout(c.t); c.t = setTimeout(() => { c.t = null; consPersist(); }, 500); };
 const consTop = m => [...m.entries()].map(([k, o]) => ({ k, ...o })).sort((a, b) => b.v - a.v || String(a.nombre).localeCompare(String(b.nombre)));
 
@@ -1323,11 +1415,11 @@ async function consPersist(status) {
   const antes = c.doc && c.doc.status; c.saving = true; consEstado();
   let ok = false;
   try {
-    const rec = { id: c.id, type: 'cicloSeccion', status: status || antes || 'draft', data: { final: c.fin, periodo: c.periodo || null }, baseUpdated: c.doc ? c.doc.updated : 0 };
+    const rec = { id: c.id, type: 'cicloSeccion', status: status || antes || 'draft', data: { final: c.fin, periodo: c.periodo || null, ...(c.cal ? { calendario: c.cal } : {}) }, baseUpdated: c.doc ? c.doc.updated : 0 };
     const j = await API.secPut(c.sec, rec, CID);
     if (j.locked) { c.bloq = { by: j.by }; c.hold = false; c.err = ''; toast(`${j.by} está editando el ciclo en este momento: no se guardó tu cambio.`, 5000); }
     else { c.doc = j.record; c.err = ''; ok = !j.conflict; if (c.doc.status === 'approved') await consOficial(c); }
-    if (j.conflict) { c.fin = (j.record.data && j.record.data.final) || []; toast('Otro scouter cambió este ciclo: se cargó su versión.', 4500); }
+    if (j.conflict) { c.fin = (j.record.data && j.record.data.final) || []; c.cal = consCalDe(j.record); toast('Otro scouter cambió este ciclo: se cargó su versión.', 4500); }
   } catch (e) { c.err = 'No se pudo guardar: ' + e.message; toast(e.message, 5500); }
   c.saving = false;
   if (S.cons === c && $('#cons-body')) { if (!ok || (c.doc && c.doc.status) !== antes) drawConsol(); else consEstado(); }
@@ -1354,7 +1446,7 @@ async function consRecargar(c, soloSiCambia) {
   const d = c.id ? lista.find(x => x.id === c.id) || null : null, of = c.id ? ofs.find(x => x.id === consOfId(c.id)) || null : null;
   const cambio = consSig(lista) !== consSig(c.ciclos) || consSig(ofs) !== consSig(c.ofs);
   if (soloSiCambia && !cambio) return false;
-  c.ciclos = lista; c.ofs = ofs; c.doc = d; c.oficial = of; c.fin = (d && d.data && d.data.final) || []; c.periodo = consPer(d);
+  c.ciclos = lista; c.ofs = ofs; c.doc = d; c.oficial = of; c.fin = (d && d.data && d.data.final) || []; c.cal = consCalDe(d); c.periodo = consPer(d);
   return cambio;
 }
 // Un scouter de la sección que no envió el ciclo lo aprueba o pide cambios (vuelve a Borrador con su comentario)
@@ -1363,7 +1455,7 @@ async function consRevisar(vote, comment) {
   c.saving = true; consEstado();
   try {
     const j = await API.secReview(c.sec, { id: c.id, vote, comment, baseUpdated: c.doc.updated });
-    c.doc = j.record; c.fin = (c.doc.data && c.doc.data.final) || c.fin; c.err = '';
+    c.doc = j.record; c.fin = (c.doc.data && c.doc.data.final) || c.fin; c.cal = consCalDe(c.doc); c.err = '';
     if (j.conflict) toast('El ciclo cambió mientras lo revisabas: se cargó la versión actual.', 4500);
     else toast(vote === 'approve' ? (c.doc.status === 'approved' ? `Ciclo aprobado: ya es la versión ${c.doc.version} del ciclo oficial ✓` : 'Tu aprobación quedó registrada ✓') : 'Pediste cambios: el ciclo regresó a Borrador con tu comentario', 4500);
     await consOficial(c);
@@ -1427,7 +1519,8 @@ async function consolidarCiclos(sec, conBorradores, periodo, pScouts, progreso) 
     if (c) ciclos.push({ m, r: c }); else if (cand.length) { otroPeriodo++; const o = cand.sort((a, b) => b.updated - a.updated)[0]; otroLista.push(m.nombre + ' (' + periodoCorto(o.data.pIni, o.data.pFin) + ')'); }
   }
   const R = { miembros: miembros.length, ciclos: ciclos.length, otroPeriodo, otroLista, sinPeriodo: ciclos.filter(c => !mesNum(c.r.data.pIni) || !mesNum(c.r.data.pFin)).length, copiados: ciclos.filter(c => c.r.copiedFrom).length,
-    ejes: new Map(), items: new Map(), ideas: new Map(), esp: new Map(), adv: new Map(), ev: new Map() };
+    ejes: new Map(), items: new Map(), ideas: new Map(), esp: new Map(), adv: new Map(), ev: new Map(),
+    gente: [], sin: miembros.filter(m => !ciclos.some(c => c.m === m)).map(m => m.nombre), cal: [] };   // gente = lo que eligió cada integrante; sin = quienes aún no tienen ciclo; cal = fechas propuestas
   const voto = (map, k, base, quien) => { let o = map.get(k); if (!o) map.set(k, o = { ...base, v: 0, quien: [] }); o.v++; o.quien.push(quien); };
   ciclos.forEach(({ m, r }) => {
     const p = r.data.plan, its = planItems(sec, p), q = m.nombre;
@@ -1437,7 +1530,11 @@ async function consolidarCiclos(sec, conBorradores, periodo, pScouts, progreso) 
     new Set(p.esp || []).forEach(e => voto(R.esp, e, { nombre: e }, q));
     if (p.aventura) voto(R.adv, p.aventura, { nombre: p.aventura }, q);
     if ((p.evento || '').trim()) voto(R.ev, normTxt(p.evento), { nombre: p.evento.trim() }, q);
+    const props = cicloPropuestas(r.data);
+    R.gente.push({ q, copiado: !!r.copiedFrom, eje: p.eje || '', items: [...new Set(p.sel || [])].map(k => its.find(i => i.key === k)).filter(Boolean).map(i => ({ nombre: i.nombre, eje: i.eje })),
+      esp: [...new Set(p.esp || [])], adv: p.aventura || '', props });
   });
+  R.cal = calAgrupar(R.gente.map(g => ({ q: g.q, props: g.props })));
   return R;
 }
 
@@ -1474,7 +1571,7 @@ async function viewConsolidacion() {
   const id = lista.some(x => x.id === S.consCid[sec]) ? S.consCid[sec] : consElegir(lista);
   S.consCid[sec] = id;
   const doc = id ? lista.find(x => x.id === id) : null;
-  const c = { sec, R: null, conBor, id, ciclos: lista, ofs, fin: (doc && doc.data && doc.data.final) || [], doc, oficial: ofs.find(x => x.id === consOfId(id)) || null, periodo: consPer(doc),
+  const c = { sec, R: null, conBor, id, ciclos: lista, ofs, fin: (doc && doc.data && doc.data.final) || [], cal: consCalDe(doc), cross: null, doc, oficial: ofs.find(x => x.id === consOfId(id)) || null, periodo: consPer(doc),
     err: errLeer, saving: false, t: null, puede: API.secEscribe(u, sec), bloq: null, hold: false, hb: null };
   const prog = (n, t) => { const el = $('#cons-body .empty'); if (el && S.consSec === sec) el.textContent = `Reuniendo los ciclos de ${sec}… ${n} de ${t} integrantes`; };
   // el bloqueo de edición y la lectura de los ciclos de los integrantes se hacen al mismo tiempo
@@ -1484,6 +1581,7 @@ async function viewConsolidacion() {
   S.cons = c;
   if (c.puede) c.hb = setInterval(() => consLatido(c), 20000);
   drawConsol();
+  if (c.id) consCargarCruce(c);
 }
 // Avisa si el periodo se traslapa con otro ciclo de la sección (los ciclos no deben traslaparse)
 const consTraslape = (c, per, exceptoId) => (c.ciclos || []).find(x => x.id !== exceptoId && periodosTraslapan(consPer(x), per)) || null;
@@ -1548,6 +1646,139 @@ function consNavClick(e, sec) {
   if (crear) { const ini = $('#cn-ini').value; consCrearCiclo(ini, mesMas(ini, 3)); return true; }
   return false;
 }
+// ---- Calendario del ciclo (consolidación y calendario general) ----
+const CAL_ICO = { 'Campamento': '⛺', 'Excursión': '🥾', 'Actividad económica': '💰', 'Salida al cine': '🎬', 'Junta por patrullas/equipos': '👥', 'Servicio': '🤝', 'Otra': '✨' };
+const CAL_CORTO = { 'Campamento': 'Camp.', 'Excursión': 'Exc.', 'Actividad económica': 'Econ.', 'Salida al cine': 'Cine', 'Junta por patrullas/equipos': 'Junta', 'Servicio': 'Serv.', 'Otra': 'Otra' };
+const CAL_AB = { Manada: 'Ma', Tropa: 'Tr', Comunidad: 'Co', Clan: 'Cl' };
+const CAL_EST = { aprobado: 'aprobado', enviado: 'en revisión', borrador: 'propuesto' };
+// "María José Pérez" -> "María J." (nombre y la inicial del siguiente)
+const nomCorto = n => { const p = String(n || '').trim().split(/\s+/).filter(Boolean), cap = s => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase(); return p.length < 2 ? cap(p[0] || '') : cap(p[0]) + ' ' + p[1].charAt(0).toUpperCase() + '.'; };
+const calRangoTxt = i => i.ff && i.ff > i.f ? `${sesFechaTxt(i.f)} → ${sesFechaTxt(i.ff)}` : sesFechaTxt(i.f);
+const calOtraFuera = x => !x.prog || ['Campamento', 'Salida', 'Servicio'].includes(x.tipo);   // de las otras secciones solo importan las salidas, no sus reuniones ordinarias
+// Lo que ya hay ese día en otras secciones, la provincia y el grupo, en líneas de texto (para el cuadro de cada día)
+function calDiaInfo(iso, cruce) {
+  const d = (cruce || {})[iso]; if (!d) return '';
+  const l = [...d.otras.filter(calOtraFuera).map(o => `🟢 <b>${esc(o.sec)}</b> · ${esc(o.tipo)}${o.titulo ? ' – ' + esc(o.titulo) : ''} <small>(${o.prog ? 'programa' : CAL_EST[o.estado] || esc(o.estado)})</small>`),
+    ...d.prov.map(o => `🔷 <b>Provincia</b> · ${esc(o.titulo)}${o.lugar ? ' – ' + esc(o.lugar) : ''}`), ...d.grupo.map(o => `🟣 <b>Scouters y Dirigentes</b> · ${esc(o.titulo)}`)];
+  return l.length ? `<div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:6px 10px;color:#166534">${l.join('<br>')}</div>` : '';
+}
+// Cuadro para agregar, editar o quitar una actividad del calendario. o = { item, fecha, per, info, ro, onSave(item), onDel() }
+function calItemDialog(o) {
+  const it = o.item, per = o.per || {}, lim = cicloLimites({ pIni: per.ini, pFin: per.fin }), rango = lim.min ? ` min="${lim.min}" max="${lim.max}"` : '';
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<div class="box"><h3 style="margin-top:0">${it ? 'Actividad del calendario' : 'Nueva actividad'}${o.fecha && !it ? ' · ' + esc(sesFechaTxt(o.fecha)) : ''}</h3>
+    ${o.info ? `<div style="font-size:12px;margin:0 0 8px">${o.info}</div>` : ''}
+    ${o.ro ? '<p class="hint">Solo lectura.</p>' : ''}
+    <label class="lbl">Actividad</label><select id="ci-t"${o.ro ? ' disabled' : ''}>${CICLO_ACT_TIPOS.map(x => `<option${it && it.tipo === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    <label class="lbl">Fecha</label><input type="date" id="ci-f" value="${esc(it ? it.f : o.fecha || '')}"${rango}${o.ro ? ' disabled' : ''}>
+    <div id="ci-ffw"><label class="lbl">Termina el (un campamento dura mínimo de sábado a domingo)</label><input type="date" id="ci-ff" value="${esc(it ? it.ff : '')}"${rango}${o.ro ? ' disabled' : ''}></div>
+    <label class="lbl">Descripción (opcional)</label><input id="ci-d" maxlength="120" value="${esc(it ? it.txt : '')}"${o.ro ? ' disabled' : ''}>
+    <div class="acts">${it && o.onDel && !o.ro ? '<button class="btn sec" id="ci-del" style="color:#b91c1c">Quitar</button>' : ''}<button class="btn sec" id="ci-x">${o.ro ? 'Cerrar' : 'Cancelar'}</button>${o.ro ? '' : '<button class="btn" id="ci-ok">Guardar</button>'}</div></div>`;
+  document.body.appendChild(m);
+  const q = id => $(id, m), mostrar = () => { q('#ci-ffw').style.display = q('#ci-t').value === 'Campamento' ? '' : 'none'; };
+  const ajusta = () => { if (q('#ci-t').value === 'Campamento' && calIsoOk(q('#ci-f').value) && !(q('#ci-ff').value > q('#ci-f').value)) q('#ci-ff').value = calSumaDias(q('#ci-f').value, 1); };
+  q('#ci-t').onchange = () => { mostrar(); ajusta(); }; q('#ci-f').onchange = ajusta; mostrar();
+  q('#ci-x').onclick = () => m.remove();
+  const ok = q('#ci-ok'); if (ok) ok.onclick = () => {
+    const tipo = q('#ci-t').value, f = q('#ci-f').value, ff = tipo === 'Campamento' ? q('#ci-ff').value : '';
+    if (!calIsoOk(f)) return toast('Elige la fecha');
+    if (lim.min && (f < lim.min || f > lim.max)) return toast('La fecha debe estar dentro del ciclo');
+    if (tipo === 'Campamento' && !(calIsoOk(ff) && ff > f)) return toast('Un campamento dura mínimo de un sábado a un domingo: elige el día en que termina');
+    if (ff && lim.max && ff > lim.max) return toast('El campamento debe terminar dentro del ciclo');
+    m.remove(); o.onSave({ id: it ? it.id : calNuevoId(), f, ff, tipo, txt: q('#ci-d').value.trim(), v: it ? it.v || 0 : 0 });
+  };
+  const dl = q('#ci-del'); if (dl) dl.onclick = () => { m.remove(); o.onDel(); };
+}
+// Meses del ciclo en cuadrícula: lo propio (color de la sección), lo de otras secciones (verde translúcido), provincia 🔷, grupo 🟣, ⭐ si las 4 secciones coinciden
+function calMesesHtml(per, items, cruce, sec, color, cruzar) {
+  const ord = new Set(calOrdinarias(items, per)), meses = [0, 1, 2, 3].map(n => mesMas(per.ini, n)), W = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin:10px 0">${meses.map(mes => {
+    const y = +mes.slice(0, 4), mm = +mes.slice(5), n = new Date(y, mm, 0).getDate(), off = (new Date(y, mm - 1, 1).getDay() + 6) % 7;
+    let celdas = '<div></div>'.repeat(off);
+    for (let dia = 1; dia <= n; dia++) {
+      const iso = `${mes}-${String(dia).padStart(2, '0')}`, dow = (off + dia - 1) % 7, mias = items.filter(i => calDiasDe(i).includes(iso)), x = cruzar ? (cruce[iso] || { otras: [], prov: [], grupo: [] }) : { otras: [], prov: [], grupo: [] };
+      const otras = x.otras.filter(calOtraFuera), cuatro = new Set([...otras.map(o => o.sec), ...(mias.length ? [sec] : [])]).size === 4;
+      celdas += `<div data-ccd="${iso}" style="border:1px solid ${mias.length ? color : cuatro ? '#eab308' : '#e2e8f0'};${cuatro ? 'box-shadow:0 0 0 2px #facc15;' : ''}border-radius:6px;min-height:54px;padding:2px 3px;cursor:pointer;background:${mias.length ? color + '14' : dow === 5 ? '#f8fafc' : '#fff'};overflow:hidden">
+        <div style="font-size:11px;font-weight:${dow === 5 ? 800 : 500};color:${dow === 5 ? 'var(--p)' : 'inherit'}">${dia}${cuatro ? ' ⭐' : ''}</div>
+        ${mias.map(i => `<div data-cci="${esc(i.id)}" title="${esc(i.tipo + (i.txt ? ' – ' + i.txt : '') + ' · ' + calRangoTxt(i))}" style="font-size:10px;line-height:1.3;background:${color};color:#fff;border-radius:4px;padding:1px 3px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${CAL_ICO[i.tipo] || ''} ${esc(CAL_CORTO[i.tipo] || i.tipo)}</div>`).join('')}
+        ${ord.has(iso) ? '<div style="font-size:9px;color:#94a3b8">ordinaria</div>' : ''}
+        <div>${otras.map(o => `<span title="${esc(o.sec + ' · ' + o.tipo + (o.titulo ? ' – ' + o.titulo : '') + ' (' + (o.prog ? 'programa' : CAL_EST[o.estado] || o.estado) + ')')}" style="display:inline-block;font-size:9px;font-weight:700;border-radius:8px;padding:0 4px;margin:1px 1px 0 0;background:rgba(22,163,74,.16);color:#166534;border:1px ${o.estado === 'aprobado' || o.prog ? 'solid' : 'dashed'} rgba(22,163,74,.6)">${CAL_AB[o.sec] || o.sec}</span>`).join('')}${x.prov.length ? `<span title="${esc('Provincia: ' + x.prov.map(p => p.titulo).join(', '))}">🔷</span>` : ''}${x.grupo.length ? `<span title="${esc('Scouters y Dirigentes: ' + x.grupo.map(p => p.titulo).join(', '))}">🟣</span>` : ''}</div></div>`;
+    }
+    return `<div><div style="font-weight:700;margin-bottom:4px">${MESES_LARGO[mm - 1]} ${y}</div><div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px">${W.map(w => `<div style="text-align:center;font-size:10px;color:var(--mut)">${w}</div>`).join('')}${celdas}</div></div>`;
+  }).join('')}</div>`;
+}
+const consBloqueado = c => { const st = c.doc ? c.doc.status : 'draft'; return st !== 'draft' || !c.puede || (st === 'draft' && !!c.bloq); };
+// Panel del calendario del ciclo: cuadrícula por mes, lista de actividades de la sección y propuestas de los jóvenes
+function consCalHtml() {
+  const c = S.cons, sec = c.sec, C = CATALOGO[sec], per = c.periodo || {}, R = c.R || { cal: [], gente: [] }, locked = consBloqueado(c), items = c.cal || [];
+  const tit = `<h3 style="margin:0">📅 Calendario del ciclo${per.ini && per.fin ? ' · ' + esc(periodoCorto(per.ini, per.fin)) : ''}</h3>`;
+  if (periodoErr(per.ini, per.fin)) return `${tit}<p class="hint">Elige primero el periodo del ciclo (arriba) para armar su calendario.</p>`;
+  const cruce = c.cross ? calCruce(c.cross.eventos, sec) : {}, bt = 'padding:6px 12px;min-height:0;font-size:13px', dsb = locked ? ' disabled' : '';
+  const estadoCruce = c.cross ? `${c.cross.fallas && c.cross.fallas.length ? `<span style="color:#b91c1c">⚠ No se pudo leer: ${esc(c.cross.fallas.join(', '))}. </span>` : ''}🟢 otra sección tiene salida ese día · 🔷 Provincia · 🟣 Scouters y Dirigentes · ⭐ las 4 secciones coinciden. Se actualiza cada ~5 min.`
+    : c.crossErr ? `<span style="color:#b91c1c">⚠ No se pudo leer lo que planean las otras secciones: ${esc(c.crossErr)}</span>` : '⏳ Leyendo lo que planean las otras secciones…';
+  const hayProp = (p) => items.some(i => i.f === p.f && i.tipo === p.tipo);
+  const fila = i => { const coinc = [...new Set(calDiasDe(i).flatMap(f => ((cruce[f] || {}).otras || []).filter(calOtraFuera).map(o => o.sec)))];
+    return `<tr><td style="padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap"><b>${esc(calRangoTxt(i))}</b></td>
+      <td style="padding:6px 8px;border-bottom:1px solid var(--bd)">${CAL_ICO[i.tipo] || ''} <b>${esc(i.tipo)}</b>${i.txt ? ' – ' + esc(i.txt) : ''}${coinc.length ? ` <span class="badge" style="background:#dcfce7;color:#166534" title="Otras secciones con salida ese día">🟢 ${esc(coinc.join(', '))}</span>` : ''}</td>
+      <td style="padding:6px 8px;border-bottom:1px solid var(--bd);text-align:center">${i.v ? i.v + ' voto' + (i.v === 1 ? '' : 's') : '<small style="color:var(--mut)">tuya</small>'}</td>
+      <td style="padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap">${locked ? '' : `<button class="btn sec" data-cci="${esc(i.id)}" style="padding:3px 9px;min-height:0;font-size:12px">✎ Editar</button> <button class="link-del" data-cc-del="${esc(i.id)}">Quitar</button>`}</td></tr>`; };
+  const prop = (p, k) => `<div style="display:flex;gap:10px;align-items:center;border:1px solid var(--bd);border-radius:10px;padding:7px 10px;margin:5px 0;background:${hayProp(p) ? '#f0fdf4' : '#fff'};${hayProp(p) ? 'border-left:4px solid #16a34a;' : ''}">
+      <div style="flex:1;min-width:0"><b>${CAL_ICO[p.tipo] || ''} ${esc(p.tipo)}</b> · ${esc(calRangoTxt(p))}${p.txt ? `<div style="font-size:12px;color:var(--mut)">${esc(p.txt)}</div>` : ''}
+        <div style="font-size:11px;color:var(--mut)" title="${esc(p.quien.join(', '))}">🗳 ${esc(p.quien.map(nomCorto).join(', '))}</div></div>
+      <div style="text-align:center;min-width:48px"><b style="font-size:17px">${p.v}</b><div style="font-size:11px;color:var(--mut)">voto${p.v === 1 ? '' : 's'}</div></div>
+      <button class="btn ${hayProp(p) ? '' : 'sec'}" data-cc-prop="${k}"${dsb} style="padding:6px 10px;min-height:0;font-size:12px;white-space:nowrap">${hayProp(p) ? '✓ En el calendario' : '＋ Al calendario'}</button></div>`;
+  return `${tit}
+    <p class="hint" style="margin:8px 0">Aquí se junta lo que los jóvenes propusieron para este ciclo. Toca un día para agregar una actividad, o toca una actividad para cambiarle la fecha, editarla o quitarla. Los sábados sin actividad quedan como <b>Actividad ordinaria</b> en el local. Al enviar el ciclo a la Mesa, el calendario viaja con él y llena el Calendario general.</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px"><button class="btn sec" data-cc-seed="1"${dsb} style="${bt}">✨ Traer lo más votado</button><button class="btn sec" data-cc-add="1"${dsb} style="${bt}">＋ Agregar actividad</button>
+      <button class="btn sec" data-cc-clear="1"${locked || !items.length ? ' disabled' : ''} style="${bt};color:#b91c1c;border-color:#b91c1c">Vaciar</button></div>
+    <div style="font-size:12px;color:var(--mut)">${estadoCruce}</div>
+    ${calMesesHtml(per, items, cruce, sec, C.color, !!c.cross)}
+    <b>Actividades del calendario (${items.length})</b>${items.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">${items.map(fila).join('')}</table></div>` : '<p class="empty">Aún no hay actividades. Trae lo más votado o agrega una; los demás sábados serán actividad ordinaria.</p>'}
+    <div style="margin-top:12px"><b>Propuestas de los jóvenes (${R.cal.length})</b>${R.cal.length ? R.cal.map(prop).join('') : '<p class="empty">Ningún joven ha propuesto fechas todavía.</p>'}</div>`;
+}
+function consCalRefresh() { const el = $('#cons-cal'); if (el && S.cons) el.innerHTML = consCalHtml(); }
+// Guarda el calendario (se envía al Drive de la sección con el ciclo, como el ciclo final)
+function consCalSet(lista) { const c = S.cons; c.cal = calOrdenar(lista); clearTimeout(c.t); c.t = setTimeout(() => { c.t = null; consPersist(); }, 500); consCalRefresh(); }
+// Lo que hay en el calendario de las otras secciones: se pide aparte para no retrasar la pantalla
+function consCargarCruce(c) {
+  API.calPublico().then(r => { if (S.cons === c) { c.cross = r; c.crossErr = ''; consCalRefresh(); } }, e => { if (S.cons === c) { c.crossErr = e.message; consCalRefresh(); } });
+}
+// Clics del calendario de la consolidación; devuelve true si lo atendió
+function consCalClick(e) {
+  const c = S.cons, sec = c.sec, per = c.periodo || {}, locked = consBloqueado(c), items = c.cal || [];
+  const cruce = c.cross ? calCruce(c.cross.eventos, sec) : {}, info = f => calDiaInfo(f, cruce);
+  const seed = e.target.closest('[data-cc-seed]'), add = e.target.closest('[data-cc-add]'), clr = e.target.closest('[data-cc-clear]'), pr = e.target.closest('[data-cc-prop]'), del = e.target.closest('[data-cc-del]'), ci = e.target.closest('[data-cci]'), dia = e.target.closest('[data-ccd]');
+  if (!(seed || add || clr || pr || del || ci || dia) || !e.target.closest('#cons-cal')) return false;
+  const nolock = () => toast(!c.puede ? 'Solo los scouters de la sección editan el calendario.' : (c.doc && c.doc.status !== 'draft') ? 'El ciclo está en revisión o aprobado: retira el envío o crea una versión nueva para cambiarlo. Una vez aprobado, las fechas se mueven desde el Calendario general.' : 'Otro scouter está editando el ciclo: espera a que lo libere.', 5000);
+  if (seed || add || clr || pr || del) { if (locked) { nolock(); return true; } }
+  if (seed) { const n = items.length; const l = calSembrar(items, c.R.cal); if (l.length === n) toast('No hay propuestas nuevas que sumar sin encimar lo que ya está'); else consCalSet(l); return true; }
+  if (add) { calItemDialog({ per, onSave: it => consCalSet([...items, it]) }); return true; }
+  if (clr) { if (confirm('¿Vaciar el calendario del ciclo? Las propuestas de los jóvenes se conservan.')) consCalSet([]); return true; }
+  if (pr) {
+    const p = c.R.cal[+pr.dataset.ccProp], ya = items.find(i => i.f === p.f && i.tipo === p.tipo);
+    if (ya) consCalSet(items.filter(i => i !== ya));
+    else if (!items.some(i => calChocan(i, p)) || confirm('Ya hay una actividad en esas fechas. ¿Agregar esta también?')) consCalSet([...items, { id: calNuevoId(), f: p.f, ff: p.ff || '', tipo: p.tipo, txt: p.txt || '', v: p.v }]);
+    return true;
+  }
+  if (del) { consCalSet(items.filter(i => i.id !== del.dataset.ccDel)); return true; }
+  if (ci) { const it = items.find(i => i.id === ci.dataset.cci); if (it) calItemDialog({ item: it, per, ro: locked, info: info(it.f), onSave: n => consCalSet(items.map(i => i.id === it.id ? n : i)), onDel: () => consCalSet(items.filter(i => i.id !== it.id)) }); return true; }
+  if (dia) { const f = dia.dataset.ccd; calItemDialog({ fecha: f, per, ro: locked, info: info(f), onSave: n => consCalSet([...items, n]) }); return true; }
+  return false;
+}
+// Quién votó qué: una línea por integrante con su eje, caminos o actividades, especialidades, aventura y fechas propuestas; y quiénes aún no tienen ciclo
+function consGenteHtml(R, sec) {
+  const C = CATALOGO[sec], ej = id => C.ejes.find(e => e.id === id) || {}, rec = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+  const th = 'text-align:left;padding:5px 8px;font-size:11px;color:var(--mut);border-bottom:2px solid var(--bd);white-space:nowrap', td = 'padding:5px 8px;border-bottom:1px solid var(--bd);vertical-align:top;font-size:12px';
+  const fila = g => `<tr><td style="${td}white-space:nowrap"><b title="${esc(g.q)}">${esc(nomCorto(g.q))}</b>${g.copiado ? ' <span class="badge" title="El scouter copió su ciclo">copiado</span>' : ''}</td>
+    <td style="${td}">${g.eje ? `<b style="color:${ej(g.eje).color}">${esc(ej(g.eje).simbolo || '')}</b> ${esc(ej(g.eje).nombre || '')}` : '—'}</td>
+    <td style="${td}">${g.items.map(i => `<span title="${esc(i.nombre)}" style="color:${ej(i.eje).color}">${esc(ej(i.eje).simbolo || '')}</span> ${esc(rec(i.nombre, 26))}`).join('<br>') || '—'}</td>
+    <td style="${td}">${esc(g.esp.join(', ') || '—')}</td><td style="${td}">${esc(g.adv || '—')}</td>
+    <td style="${td}">${g.props.length ? g.props.map(p => `${CAL_ICO[p.tipo] || ''} ${esc(sesFechaTxt(p.f).replace(/^\S+,\s*/, ''))}`).join('<br>') : '—'}</td></tr>`;
+  return `<details class="panel" id="cons-gente"><summary style="cursor:pointer"><b>👥 Quién votó qué</b> <span class="badge">${R.gente.length}</span>${R.sin.length ? ` <small style="color:#b45309">· ${R.sin.length} sin ciclo</small>` : ''}</summary>
+    <div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse"><thead><tr><th style="${th}">Integrante</th><th style="${th}">Eje de énfasis</th><th style="${th}">${PLAN_REGLA[sec].unidad === 'act' ? 'Actividades' : 'Caminos'}</th><th style="${th}">Especialidades</th><th style="${th}">Aventura</th><th style="${th}">Fechas propuestas</th></tr></thead>
+    <tbody>${R.gente.map(fila).join('')}</tbody></table></div>
+    ${R.sin.length ? `<p style="margin:8px 0 0;font-size:12px;color:#92400e">⏳ <b>Aún sin ciclo (${R.sin.length}):</b> ${esc(R.sin.map(nomCorto).join(', '))}</p>` : '<p style="margin:8px 0 0;font-size:12px;color:#166534">✓ Todos los integrantes ya tienen ciclo.</p>'}</details>`;
+}
 function drawConsol() {
   const { sec, R, conBor } = S.cons, C = CATALOGO[sec], V = C.vocab, PR = PLAN_REGLA[sec], body = $('#cons-body');
   if (!body) return;
@@ -1570,10 +1801,11 @@ function drawConsol() {
   const chip = id => { const e = ejeOf(id); return e ? `<span class="badge" style="background:${e.color};color:#fff">${esc(e.simbolo)}</span>` : ''; };
   const enFin = (t, k) => fin.some(x => x.t === t && x.k === k);
   const fila = (t, k, l, sub, o, eje) => { const on = enFin(t, k), col = (ejeOf(eje) || C).color;
-    return `<div style="display:flex;gap:10px;align-items:center;border:1px solid var(--bd);border-radius:10px;padding:8px 10px;margin:6px 0;background:#fff">
-      <div style="flex:1;min-width:0"><div>${eje ? chip(eje) + ' ' : ''}<b>${esc(l)}</b></div>${sub ? `<div style="font-size:12px;color:var(--mut)">${esc(sub)}</div>` : ''}
-        <div style="height:6px;background:#eef0f3;border-radius:3px;margin-top:5px"><div style="height:6px;border-radius:3px;background:${col};width:${Math.round(o.v / N * 100)}%"></div></div></div>
-      <div style="text-align:center;min-width:52px" title="${esc(o.quien.join(', '))}"><b style="font-size:18px">${o.v}</b><div style="font-size:11px;color:var(--mut)">voto${o.v === 1 ? '' : 's'}</div></div>
+    return `<div class="cons-fila" style="display:flex;gap:10px;align-items:center;border:1px solid var(--bd);border-radius:10px;padding:8px 10px;margin:6px 0;${on ? 'background:#f0fdf4;border-left:4px solid #16a34a;' : 'background:#fff;'}">
+      <div style="flex:1;min-width:0"><div>${eje ? chip(eje) + ' ' : ''}<b>${esc(l)}</b>${on ? ' <span class="badge" style="background:#dcfce7;color:#166534">se queda</span>' : ''}</div>${sub ? `<div style="font-size:12px;color:var(--mut)">${esc(sub)}</div>` : ''}
+        <div style="height:6px;background:#eef0f3;border-radius:3px;margin-top:5px"><div style="height:6px;border-radius:3px;background:${col};width:${Math.round(o.v / N * 100)}%"></div></div>
+        <div style="font-size:11px;color:var(--mut);margin-top:4px" title="${esc(o.quien.join(', '))}">🗳 ${esc(o.quien.map(nomCorto).join(', '))}</div></div>
+      <div style="text-align:center;min-width:52px"><b style="font-size:18px">${o.v}</b><div style="font-size:11px;color:var(--mut)">voto${o.v === 1 ? '' : 's'}</div></div>
       <button class="btn ${on ? '' : 'sec'}" data-cons-add="${t}" data-k="${esc(k)}" data-l="${esc(l)}" data-d="${esc(sub || '')}" data-e="${eje || ''}"${dsb} style="padding:6px 10px;min-height:0;font-size:12px;white-space:nowrap">${on ? '✓ En el final' : '＋ Al final'}</button></div>`; };
   const vacio = '<p class="empty">Sin elecciones todavía.</p>';
   const bar = (txt, ok) => `<span style="display:inline-block;margin:2px 6px 2px 0;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${ok ? '#dcfce7' : '#f1f5f9'};color:${ok ? '#166534' : '#475569'}">${ok ? '✓ ' : ''}${esc(txt)}</span>`;
@@ -1627,14 +1859,17 @@ function drawConsol() {
       <label class="chk" style="margin-top:8px"><input type="checkbox" id="cons-bor"${conBor ? ' checked' : ''}> Incluir también los borradores</label>${aviso}</div>
     ${oficialPanel}
     ${noHay ? '<div class="panel"><p class="empty">Todavía no hay ciclos con actividades elegidas. Cuando los integrantes envíen su ciclo (o tú lo copies), aquí se suma lo que eligieron.</p></div>' : `
-    ${final}
+    ${final}`}
+    <div class="panel" id="cons-cal" style="border-top:5px solid ${C.color}">${consCalHtml()}</div>
+    ${noHay ? '' : `${consGenteHtml(R, sec)}
+    <div class="hint" style="margin:6px 0">Cada opción muestra quién la votó. Las que tienen la franja verde y «se queda» están en el ciclo final; las demás no se incluyen. Tú decides con «＋ Al final»: lo más votado es una guía, no una obligación.</div>
     ${secHtml('Ejes de énfasis más elegidos', ejes.length ? ejes.map(o => fila('eje', o.k, ejeOf(o.k).nombre, '', o, o.k)).join('') : vacio)}
     ${secHtml(`${PR.unidad === 'act' ? 'Actividades' : V.intermedia + 's (caminos)'} más elegid${PR.unidad === 'act' ? 'a' : 'o'}s`,
       porEje.length ? porEje.map(g => `<div style="margin-top:10px;font-weight:700;color:${g.e.color}">${esc(g.e.simbolo)} · ${esc(g.e.nombre)}</div>${g.l.map(i => fila('item', i.k, i.nombre, PR.unidad === 'act' ? i.desc : i.desc, i, i.eje)).join('')}`).join('') : vacio, items.length)}
     ${secHtml('Ideas propias de los jóvenes', ideas.length ? ideas.map(i => fila('item', 'idea|' + i.k, i.nombre, `${V.intermedia} ${i.n} · idea propia`, i, i.eje)).join('') : '<p class="empty">Nadie añadió ideas propias.</p>', ideas.length)}
     ${secHtml('Especialidades más elegidas', esp.length ? esp.map(o => fila('esp', o.k, o.nombre, '', o, '')).join('') : vacio, esp.length)}
     ${secHtml('Aventuras en la naturaleza', adv.length ? adv.map(o => fila('adv', o.k, o.nombre, '', o, '')).join('') : vacio, adv.length)}
-    ${secHtml('Eventos deseables que propusieron', ev.length ? ev.map(o => `<div style="display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--bd);padding:6px 0" title="${esc(o.quien.join(', '))}"><span style="flex:1">${esc(o.nombre)}</span><b>${o.v}</b><small style="color:var(--mut)">voto${o.v === 1 ? '' : 's'}</small></div>`).join('') : '<p class="empty">Sin eventos propuestos.</p>', ev.length)}`}`;
+    ${secHtml('Eventos deseables que propusieron', ev.length ? ev.map(o => `<div style="display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--bd);padding:6px 0" title="${esc(o.quien.join(', '))}"><span style="flex:1">${esc(o.nombre)}<br><small style="color:var(--mut)">🗳 ${esc(o.quien.map(nomCorto).join(', '))}</small></span><b>${o.v}</b><small style="color:var(--mut)">voto${o.v === 1 ? '' : 's'}</small></div>`).join('') : '<p class="empty">Sin eventos propuestos.</p>', ev.length)}`}`;
 
   const tomar = b => ({ t: b.dataset.consAdd, k: b.dataset.k, l: b.dataset.l, d: b.dataset.d || '', e: b.dataset.e || '' });
   const guardar = a => { consGuardar(sec, a); drawConsol(); };
@@ -1642,6 +1877,7 @@ function drawConsol() {
   const pI = $('#cons-pini'); if (pI) pI.onchange = consPeriodoCambio;
   app().onclick = e => {
     if (consNavClick(e, sec)) return;
+    if (consCalClick(e)) return;
     const add = e.target.closest('[data-cons-add]'), del = e.target.closest('[data-cons-del]'), mv = e.target.closest('[data-cons-mv]');
     if (e.target.closest('[data-cons-delc]')) return consEliminarCiclo();
     const y = window.scrollY, redraw = a => { guardar(a); window.scrollTo(0, y); };
@@ -1656,12 +1892,17 @@ function drawConsol() {
       const falta = consFaltantes(sec, consFinal()), pe = periodoErr((S.cons.periodo || {}).ini, (S.cons.periodo || {}).fin);
       if (pe) falta.unshift('el periodo del ciclo (' + pe + ')');
       if (falta.length) return toast('Para enviarlo falta: ' + falta.join(', '), 5000);
-      if (!confirm('¿Enviar el ciclo final de ' + sec + ' a la Mesa de integración? Los demás scouters de la sección deben aprobarlo (si eres el único, se aprueba al enviarlo). Quedará bloqueado mientras esté en revisión.')) return;
+      const sinCal = !(S.cons.cal || []).length ? ' OJO: el calendario del ciclo está vacío (todos los sábados serían actividad ordinaria).' : '';
+      if (!confirm('¿Enviar el ciclo final de ' + sec + ' a la Mesa de integración? Los demás scouters de la sección deben aprobarlo (si eres el único, se aprueba al enviarlo). Quedará bloqueado mientras esté en revisión.' + sinCal)) return;
       return consPersist('sent').then(ok => ok && toast(S.cons.doc && S.cons.doc.status === 'approved' ? 'Ciclo aprobado: ya es el ciclo oficial ✓' : 'Ciclo enviado a la Mesa de integración ✓', 3500));
     }
     if (reopen) {
       if (!confirm(st === 'sent' ? '¿Retirar el envío? Se borran las aprobaciones y el ciclo vuelve a Borrador.' : `¿Crear la versión ${(d0.version || 0) + 1}? Parte del ciclo oficial vigente y volverá a pedir aprobación; mientras tanto los jóvenes siguen viendo la versión ${d0.version}.`)) return;
-      return consPersist('draft');
+      return consPersist('draft').then(async ok => {   // una versión nueva parte del calendario ya ajustado desde el Calendario general (si lo hubo)
+        const c = S.cons; if (!ok || st !== 'approved' || !c) return;
+        try { const v = calVigentes(await API.secGet(sec)).find(x => x.suf === String(c.id).slice(12)); if (v && v.ajustado) { c.cal = v.items; await consPersist(); } } catch (err) {}
+        if (S.cons === c) drawConsol();
+      });
     }
     if (locked && (add || del || mv || e.target.closest('[data-cons-auto]') || e.target.closest('[data-cons-clear]')))
       return toast(!puede ? 'Solo los scouters de la sección pueden editar el ciclo.' : st !== 'draft' ? 'El ciclo está en revisión o aprobado. Retira el envío o crea una versión nueva para cambiarlo.' : 'Otro scouter está editando el ciclo: espera a que lo libere.');
@@ -1961,7 +2202,7 @@ async function viewProgramaSemanal() {
   if (S.sesSec !== sec || !$('#ses-body')) return;
   const ses = { sec, todas: sec === 'Todas', puede: sec !== 'Todas' && (cj ? API.secEscribeSes(u, sec) : API.secEscribe(u, sec)), saving: false, t: null, err: cargas.map(c => c.err).filter(Boolean).join(' · '),
     list: cargas.flatMap(c => c.rs.filter(r => r.type === 'sesion').map(r => ({ ...r, sec: c.sec }))),
-    ofs: sec === 'Todas' ? [] : cargas[0].rs.filter(r => r.type === 'cicloOficial'), miembros: [], abierta: S.sesAbierta || null };
+    ofs: sec === 'Todas' ? [] : cargas[0].rs.filter(r => r.type === 'cicloOficial'), cal: sec === 'Todas' ? [] : calVigentes(cargas[0].rs), miembros: [], abierta: S.sesAbierta || null };
   if (cj) ses.miembros = ((cargas[0].rs.find(r => r.type === 'miembros') || {}).data || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
   else if (sec !== 'Todas') {
     ses.dir = (((cargas[0].rs.find(r => r.type === 'membresia') || {}).data) || {}).personas || [];   // listado de membresía (CUM, vencimientos, teléfonos) que carga el administrador
@@ -1975,6 +2216,20 @@ async function viewProgramaSemanal() {
 function drawSesiones() {
   const s = S.ses; if (!s || !$('#ses-body')) return;
   if (s.abierta && s.list.some(r => r.id === s.abierta)) { if (S.sesModo === 'aviso') drawAvisoDetalle(); else drawSesDetalle(); } else { s.abierta = S.sesAbierta = null; drawSesLista(); }
+}
+
+// Lo que el calendario del ciclo oficial dice de una fecha: la actividad que la cubre y el tipo de programa que le corresponde (Campamento, Servicio, Salida u Otro)
+function sesCalDe(s, fecha) {
+  for (const v of (s.cal || [])) { const it = v.items.find(i => calDiasDe(i).includes(fecha)); if (it) return { it, tipo: CAL_A_SES[it.tipo] || 'Otro' }; }
+  return null;
+}
+// Al crear un programa o cambiarle la fecha (si aún no tiene bloques), toma el tipo del calendario del ciclo; devuelve true si lo cambió
+function sesAplicarCal(s, d) {
+  const c = sesCalDe(s, d.fecha); if (!c || d.tipo === c.tipo) return false;
+  if (S.sesModo === 'aviso' && !['Salida', 'Campamento', 'Servicio'].includes(c.tipo)) return false;   // un aviso de salida siempre es fuera del local
+  d.tipo = c.tipo; if (!d.lugar || d.lugar === 'Local Scout') d.lugar = '';
+  toast(`Según el calendario del ciclo ese día hay: ${CAL_ICO[c.it.tipo] || ''} ${c.it.tipo}${c.it.txt ? ' – ' + c.it.txt : ''}. El tipo del programa quedó como «${c.tipo}» (puedes cambiarlo).`, 6000);
+  return true;
 }
 
 function sesUltimaVersion(s, fecha) { const of = ofVigente(s.ofs, fecha), v = of && of.data && of.data.versiones; return v && v.length ? v[v.length - 1] : null; }
@@ -2143,7 +2398,7 @@ function sesCampo(e) {
   if (el.dataset.av !== undefined) return avCampo(e);   // el aviso de salida se puede editar aunque el programa esté bloqueado
   if (sesBloq(r)) return;   // en validación o validado: todo está bloqueado
   if (el.dataset.sf === 'fecha') {   // se admite cualquier fecha (también pasadas). Al teclear, el navegador avisa en cada dígito del año: se ignoran los años incompletos y no se redibuja hasta salir del campo
-    if (e.type === 'change' && /^\d{4}-\d{2}-\d{2}$/.test(el.value) && +el.value.slice(0, 4) >= 2000) { d.fecha = el.value; s.fechaPend = true; s.mes = S.sesMes = el.value.slice(0, 7); } else return;
+    if (e.type === 'change' && /^\d{4}-\d{2}-\d{2}$/.test(el.value) && +el.value.slice(0, 4) >= 2000) { d.fecha = el.value; s.fechaPend = true; s.mes = S.sesMes = el.value.slice(0, 7); if (!sesProg(d).bloques.length) sesAplicarCal(s, d); } else return;
   } else if (el.dataset.sf) { if (e.type === 'change' || el.tagName === 'TEXTAREA' || el.type === 'text') d[el.dataset.sf] = el.value; if (el.dataset.sf === 'hora') sesHorasDom(); if (el.dataset.sf === 'tipo') redibuja = true;
     if (el.dataset.sf === 'lugar' && e.type === 'change' && avPuedeVer()) setTimeout(() => { if (S.ses === s && s.abierta === r.id && $('#ses-body') && avFuera(r.data) !== !!document.querySelector('[data-av=fuera]:checked')) avRedib(); }, 250); }   // al sacar la actividad del local aparece (o se oculta) el aviso de salida; con retraso para no perder el click que provocó salir del campo
   else if (el.dataset.sp !== undefined) sesProg(d)[el.dataset.sp] = el.value;
@@ -2186,7 +2441,7 @@ async function sesClick(e) {
     const r = { id: 'ses_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'sesion', sec: s.sec, updated: 0,
       data: { fecha: proximoSabado(), tipo: av ? 'Salida' : 'Reunión', lugar: av ? '' : 'Local Scout', hora: '', acts: [], notas: '', asistencia: {}, cuota: {},
         prog: { eje: '', objetivo: '', materiales: '', seguridad: [], anexos: '', responsable: '', contribuye: [], bloques: [] } } };
-    if (av) r.data.aviso = { fuera: true };
+    if (av) r.data.aviso = { fuera: true }; sesAplicarCal(s, r.data);
     s.list.push(r); s.abierta = S.sesAbierta = r.id; s.mes = S.sesMes = r.data.fecha.slice(0, 7); drawSesiones(); window.scrollTo(0, 0); return sesPersist(r);
   }
   if (t('[data-ses-evaluar]')) { await sesPersist(); S.evalSec = s.sec; S.evalAbierta = s.abierta; return viewEvaluacion(); }
@@ -2252,10 +2507,13 @@ async function viewCalendarioJoven() {
   const el = $('#cal-joven'); if (!el) return;
   S.calAnio = null; S.calMeses = null;
   el.innerHTML = calendarioJovenHtml(rs, u.seccion);
-  calPintar($('#cal-main'), rs.filter(r => r.type === 'sesion' && calVisibleJoven(r) && r.data && r.data.fecha).map(r => calDeSesion(u.seccion, r)), false);
+  // programas ya preparados + calendario del ciclo oficial de la sección (sus actividades y los sábados ordinarios); el programa de un día manda sobre lo del ciclo
+  const sec = u.seccion, vig = calVigentes(rs), progs = rs.filter(r => r.type === 'sesion' && calVisibleJoven(r) && r.data && r.data.fecha).map(r => calDeSesion(sec, r));
+  const delCiclo = vig.flatMap(v => v.items.map(it => ({ sec, id: 'cal|' + v.suf + '|' + (it.id || it.f), k: 'ciclo', fecha: it.f, ff: it.ff || '', hora: '', tipo: it.tipo, titulo: it.txt, lugar: '', eje: '', estado: 'aprobado', cid: v.suf })));
+  calPintar($('#cal-main'), calPrep([...progs, ...delCiclo], vig.filter(v => v.per).map(v => ({ sec, cid: v.suf, per: v.per }))), false);
 }
 function calendarioJovenHtml(rs, sec) {
-  return `<h2 style="margin:0 0 4px">📅 Calendario de ${esc(sec)}</h2><small style="color:var(--mut)">Cada sábado es una sorpresa: aquí solo ves la fecha, la hora de inicio, el tipo, el lugar y el eje temático.</small>
+  return `<h2 style="margin:0 0 4px">📅 Calendario de ${esc(sec)}</h2><small style="color:var(--mut)">Aquí ves la fecha, la hora de inicio, el tipo, el lugar y el eje temático. El resto de cada programa es una sorpresa. Las actividades del ciclo ya traen fecha propuesta, pero pueden cambiar (por ejemplo, por el clima); los sábados sin actividad son reunión ordinaria en el local.</small>
     <div id="cal-main" style="margin-top:10px"></div>`;
 }
 

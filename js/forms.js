@@ -27,6 +27,9 @@ const SECCION_INFO = {
 };
 // Etiqueta del campo "nombre de patrulla / equipo" (solo Tropa y Comunidad)
 const EQUIPO_LABEL = { Tropa: 'Nombre de la patrulla', Comunidad: 'Nombre del equipo' };
+// Calendario del ciclo del joven: renglones que se muestran siempre y tipos de actividad fuera del local entre los que elige
+const CICLO_FILAS = 16;
+const CICLO_ACT_TIPOS = ['Campamento', 'Excursión', 'Actividad económica', 'Salida al cine', 'Junta por patrullas/equipos', 'Servicio', 'Otra'];
 const ORGANOS_CON_EQUIPO = ['Consejo de Patrulla', 'Consejo de Equipo'];
 const organosDe = sec => (SECCION_INFO[sec] || {}).organos || ORGANOS;
 const organoUnico = sec => { const o = organosDe(sec); return o.length === 1 ? o[0] : ''; };
@@ -145,7 +148,7 @@ const FORMS = {
   ciclo: {
     label: 'Ciclo de Programa', sub: 'Planeación del ciclo (4 meses)', color: '#b45309',
     pdf: 'pdfs/P9.5_Plantilla_Formato_CiclodePrograma_2026V2.pdf',
-    hint: 'Marca “Fuera del local” en cada actividad que no se realice en el local: el sistema cuenta automáticamente los totales del ciclo.',
+    hint: 'Elige las actividades que te gustaría hacer fuera del local scout, con la fecha que propongas. Las reuniones de los demás sábados se toman como actividad ordinaria en el local.',
     footer: 'ciclo',
     fields: [
       { k: 'grupo', t: 'text', label: 'Grupo', fixed: true },
@@ -163,14 +166,18 @@ const FORMS = {
       { k: 'plan', t: 'plan' },
       { k: 'proyectos', t: 'list', item: 'Proyecto', add: '+ Añadir proyecto', min: 0, label: 'Proyectos activos',
         cols: [{ k: 'lider', t: 'text', label: 'Quien lidera' }, { k: 'proyecto', t: 'text', label: 'Nombre del proyecto' }, { k: 'asesor', t: 'text', label: 'Asesor(a)' }] },
-      { k: 'actividades', t: 'list', item: 'Actividad', add: '+ Añadir actividad', min: 0, label: 'Calendario general',
-        cols: [{ k: 'fecha', t: 'date', label: 'Fecha' }, { k: 'actividad', t: 'text', label: 'Actividad' },
-               { k: 'responsable', t: 'text', label: 'Responsable' }, { k: 'fuera', t: 'check', label: 'Fuera del local' }] },
+      { k: 'actividades', t: 'list', item: 'Actividad', add: '+ Añadir otra actividad', min: 0, filas: CICLO_FILAS, label: 'Calendario general',
+        hint: 'Elige qué actividades quieres realizar fuera del local scout y una fecha que propongas (sábado, domingo u otro día). Un campamento es de mínimo un sábado a domingo. Llena solo las que quieras: los demás sábados del ciclo se toman como actividad ordinaria en el local.',
+        cols: [{ k: 'fecha', t: 'date', label: 'Fecha propuesta', limits: cicloLimites },
+               { k: 'tipo', t: 'select', label: 'Actividad', opts: CICLO_ACT_TIPOS },
+               { k: 'fechaFin', t: 'date', label: 'Termina el (campamento: mínimo hasta el domingo)', limits: cicloLimites, rowIf: r => r.tipo === 'Campamento' },
+               { k: 'actividad', t: 'text', label: 'Descríbela un poco más (si hace falta)' },
+               { k: 'fuera', t: 'check', label: 'Fuera del local (registro anterior)', rowIf: r => !!r.fuera && !r.tipo }] },
       { k: 'insignias', t: 'list', item: 'Insignia', add: '+ Añadir insignia', min: 0, label: 'Insignias pendientes de entregar',
         cols: [{ k: 'nombre', t: 'text', label: 'A quién se le va a entregar' }, { k: 'insignia', t: 'text', label: 'Insignia a entregar' }, { k: 'fecha', t: 'date', label: 'Fecha propuesta' }] },
       { k: 'anexos', t: 'text', label: 'Link a anexos (convocatorias o información adicional; puede quedar en blanco)' }
     ],
-    defaults: u => ({ grupo: CONFIG.GRUPO, seccion: u.seccion || '', nombreSeccion: (SECCION_INFO[u.seccion] || {}).nombre || u.seccion || '', actividades: [{}] })
+    defaults: u => ({ grupo: CONFIG.GRUPO, seccion: u.seccion || '', nombreSeccion: (SECCION_INFO[u.seccion] || {}).nombre || u.seccion || '', actividades: [{}], calV2: true })
   },
 
   // ---------- Proyecto Scout (todas las secciones) ----------
@@ -420,11 +427,97 @@ function setPath(o, p, v) {
   ks.slice(0, -1).reduce((a, k, i) => (a[k] ??= (/^\d+$/.test(ks[i + 1]) ? [] : {})), o)[ks[ks.length - 1]] = v;
 }
 function newData(type, user) { return FORMS[type].defaults(user || {}); }
-function cicloTotals(d) {
-  const acts = (d.actividades || []).filter(a => a && (a.actividad || a.fecha));
-  const fuera = acts.filter(a => a.fuera).length;
-  return { local: acts.length - fuera, fuera, total: acts.length };
+// Calendario del ciclo del joven: renglones de "actividad fuera del local" (tipo + fecha propuesta). Elegir un tipo ya implica que es fuera del local.
+function cicloLimites(d) {   // las fechas se proponen dentro del periodo del ciclo
+  const a = mesNum(d.pIni), b = mesNum(d.pFin); if (!a || !b) return {};
+  const p2 = n => String(n).padStart(2, '0');
+  return { min: `${a.y}-${p2(a.m)}-01`, max: `${b.y}-${p2(b.m)}-${p2(new Date(b.y, b.m, 0).getDate())}` };
 }
+const cicloFuera = a => !!(a && (a.tipo || a.fuera));
+const cicloLleno = a => !!(a && (a.tipo || a.actividad || a.fecha));
+// Texto de la actividad para el PDF y las vistas: "Campamento – con las patrullas"
+const cicloActTxt = a => [a.tipo, a.actividad].filter(Boolean).join(' – ');
+function cicloTotals(d) {
+  const acts = (d.actividades || []).filter(cicloLleno);
+  const fuera = acts.filter(cicloFuera).length;
+  // Con el calendario nuevo (tipo + fecha) se asumen CICLO_FILAS actividades en el ciclo: las que no se llenan son actividad ordinaria en el local
+  const nuevo = !!d.calV2 || acts.some(a => a.tipo), total = nuevo ? Math.max(CICLO_FILAS, acts.length) : acts.length;
+  return { local: total - fuera, fuera, total };
+}
+// ---------- Calendario del ciclo de la sección ----------
+// Los jóvenes proponen actividades con fecha (data.actividades). El scouter arma el calendario de la sección en cicloSeccion.data.calendario = [{id, f, ff, tipo, txt, v}]
+// (f = fecha, ff = fecha en que termina un campamento, v = votos). Al aprobarse el ciclo viaja en la versión (cal) y, después, los cambios de fecha viven en 'calciclo_<cid>'.
+// Los sábados sin actividad propuesta son "Actividad ordinaria" en el local (no se guardan: se calculan).
+const CAL_ORD = 'Actividad ordinaria';
+const calIsoOk = f => /^\d{4}-\d{2}-\d{2}$/.test(String(f || ''));
+const calSumaDias = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const calNuevoId = () => 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+// Días que cubre una actividad (un campamento ocupa de su fecha a su fecha final)
+function calDiasDe(it) {
+  if (!it || !calIsoOk(it.f)) return [];
+  const out = [it.f]; let f = it.f;
+  if (calIsoOk(it.ff) && it.ff > it.f) while (f < it.ff && out.length < 15) { f = calSumaDias(f, 1); out.push(f); }
+  return out;
+}
+// Lo que propuso un joven en su ciclo: renglones con fecha y tipo (los renglones antiguos marcados «Fuera del local» cuentan como «Otra»).
+// Un campamento dura mínimo de sábado a domingo: sin fecha final se asume el día siguiente.
+function cicloPropuestas(d) {
+  return ((d && d.actividades) || []).filter(a => a && calIsoOk(a.fecha) && (a.tipo || a.fuera)).map(a => {
+    const tipo = a.tipo || 'Otra';
+    return { f: a.fecha, ff: tipo === 'Campamento' ? (calIsoOk(a.fechaFin) && a.fechaFin > a.fecha ? a.fechaFin : calSumaDias(a.fecha, 1)) : '', tipo, txt: String(a.actividad || '').trim() };
+  });
+}
+// Suma las propuestas de todos los jóvenes: cada joven cuenta una vez por fecha+tipo. gente = [{q: nombre, props: [...]}]; devuelve [{f, ff, tipo, txt, v, quien}] por fecha
+function calAgrupar(gente) {
+  const m = new Map();
+  (gente || []).forEach(g => { const vistos = new Set();
+    (g.props || []).forEach(p => { const k = p.f + '|' + p.ff + '|' + p.tipo; if (vistos.has(k)) return; vistos.add(k);
+      let o = m.get(k); if (!o) m.set(k, o = { f: p.f, ff: p.ff, tipo: p.tipo, txts: [], v: 0, quien: [] });
+      o.v++; o.quien.push(g.q); if (p.txt) o.txts.push(p.txt); }); });
+  return [...m.values()].map(o => ({ f: o.f, ff: o.ff, tipo: o.tipo, txt: o.txts[0] || '', v: o.v, quien: o.quien }))
+    .sort((a, b) => a.f.localeCompare(b.f) || b.v - a.v || a.tipo.localeCompare(b.tipo));
+}
+const calChocan = (a, b) => { const A = calDiasDe(a); return calDiasDe(b).some(f => A.includes(f)); };
+// Agrega al calendario lo más votado: de mayor a menor votación, sin encimar lo que ya está (el scouter ajusta después)
+function calSembrar(cal, props) {
+  const out = [...(cal || [])];
+  [...(props || [])].sort((a, b) => b.v - a.v || a.f.localeCompare(b.f)).forEach(p => { if (!out.some(x => calChocan(x, p))) out.push({ id: calNuevoId(), f: p.f, ff: p.ff || '', tipo: p.tipo, txt: p.txt || '', v: p.v }); });
+  return calOrdenar(out);
+}
+const calOrdenar = l => [...(l || [])].sort((a, b) => String(a.f).localeCompare(String(b.f)) || String(a.tipo).localeCompare(String(b.tipo)));
+// Sábados de un periodo { ini:'2027-01', fin:'2027-04' }
+function calSabados(per) {
+  const a = mesNum(per && per.ini), b = mesNum(per && per.fin); if (!a || !b) return [];
+  const out = [], fin = new Date(b.y, b.m, 0); let d = new Date(a.y, a.m - 1, 1);
+  d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7));
+  for (; d <= fin; d.setDate(d.getDate() + 7)) out.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'));
+  return out;
+}
+// Sábados del periodo en que no hay actividad en el calendario: son «Actividad ordinaria» en el local
+const calOrdinarias = (items, per) => { const ocup = new Set((items || []).flatMap(calDiasDe)); return calSabados(per).filter(f => !ocup.has(f)); };
+const calEsFuera = tipo => !!tipo && tipo !== CAL_ORD;
+// Tipo de programa semanal que corresponde a una actividad del calendario
+const CAL_A_SES = { 'Campamento': 'Campamento', 'Servicio': 'Servicio', 'Excursión': 'Salida', 'Salida al cine': 'Salida', 'Actividad económica': 'Otro', 'Junta por patrullas/equipos': 'Otro', 'Otra': 'Otro' };
+// Calendario vigente de una sección a partir de sus registros (secGet): los ajustes 'calciclo_<cid>' mandan; si no hay, el de la última versión aprobada del ciclo oficial.
+// Devuelve [{cid, per, items, aprobado}] de los ciclos oficiales.
+function calVigentes(recs) {
+  return (recs || []).filter(r => r.type === 'cicloOficial' && !r.deleted && ((r.data || {}).versiones || []).length).map(of => {
+    const vs = of.data.versiones, L = vs[vs.length - 1], suf = String(of.id).slice(12), cc0 = (recs || []).find(x => x.type === 'calciclo' && !x.deleted && x.id === 'calciclo' + suf), cc = cc0 && Number(cc0.updated) > Number(L.at) ? cc0 : null;   // los ajustes solo valen si son posteriores a la última versión aprobada
+    return { cid: suf.replace(/^_/, ''), suf, per: L.periodo || of.data.periodo || null, items: calOrdenar(((cc && cc.data && cc.data.items) || L.cal || []).filter(x => calIsoOk(x.f))), ajustado: !!cc, cc: cc || null, v: L.v };
+  });
+}
+// Lo que otras secciones y la provincia tienen cada día: eventos de calPublico -> { 'AAAA-MM-DD': { otras:[{sec,tipo,titulo,estado,prog}], prov:[...], grupo:[...] } }
+function calCruce(eventos, propia) {
+  const m = {}, dia = f => (m[f] ||= { otras: [], prov: [], grupo: [] });
+  (eventos || []).forEach(e => {
+    if (!calIsoOk(e.fecha)) return;
+    if (e.sec === 'Grupo' || e.sec === 'Provincia') { dia(e.fecha)[e.sec === 'Provincia' || e.cat === 'prov' ? 'prov' : 'grupo'].push({ titulo: e.titulo || '', lugar: e.lugar || '' }); return; }
+    if (e.sec === propia) return;   // lo de la propia sección ya se ve en su calendario
+    calDiasDe({ f: e.fecha, ff: e.ff }).forEach(f => dia(f).otras.push({ sec: e.sec, tipo: e.tipo || '', titulo: e.titulo || '', estado: e.estado || '', prog: e.k !== 'ciclo' }));
+  });
+  return m;
+}
+
 
 // ---------- plan del ciclo (el joven elige del catálogo) ----------
 // unidad: lo que se elige ('act' = actividades; 'inter' = competencias intermedias / caminos).
@@ -703,8 +796,10 @@ function renderField(f, data, path, ro) {
     case 'cuat': return `<div class="fld">${lab}${cuatSelHtml('', data.pIni, path, dis)}<small style="display:block;color:var(--mut);margin-top:4px">${periodoErr(data.pIni, data.pFin) ? (data.pIni ? '⚠ Este ciclo tenía otro periodo: elige uno de los 3 ciclos del año.' : 'El nombre del ciclo se toma de este periodo. Sin él no se puede solicitar la validación.') : `<b>${esc(periodoTxt(data.pIni, data.pFin))}</b> · 4 meses`}</small></div>`;
     case 'text':   // una línea que crece al escribir (se ve completo lo que se teclea, también en el celular)
       return `<div class="fld">${lab}<textarea rows="1" class="ag" data-una="1" data-path="${path}"${dis}>${esc(val)}</textarea></div>`;
-    case 'date': case 'time':
-      return `<div class="fld">${lab}<input type="${f.t}" data-path="${path}" value="${esc(val)}"${dis}></div>`;
+    case 'date': case 'time': {
+      const lim = f.limits ? f.limits(data) : {};
+      return `<div class="fld">${lab}<input type="${f.t}" data-path="${path}" value="${esc(val)}"${lim.min ? ` min="${lim.min}"` : ''}${lim.max ? ` max="${lim.max}"` : ''}${dis}></div>`;
+    }
     case 'textarea':
       return `<div class="fld">${lab}<textarea rows="${f.rows || 3}" data-path="${path}"${dis}>${esc(val)}</textarea></div>`;
     case 'select':
@@ -746,12 +841,13 @@ function renderField(f, data, path, ro) {
     }
     case 'list': {
       const arr = Array.isArray(val) ? val : [];
-      const cards = arr.map((_, i) => `
+      const n = ro ? arr.length : Math.max(arr.length, f.filas || 0);   // 'filas': renglones que siempre se muestran (aunque aún estén vacíos) y no se pueden quitar; en solo lectura solo los que existen
+      const cards = Array.from({ length: n }, (_, i) => `
         <div class="card-item${f.compact ? ' compact' : ''}">
-          <div class="card-head"><b>${esc(f.item)} ${i + 1}</b>${ro || arr.length <= (f.min || 0) ? '' : `<button type="button" class="link-del" data-del="${path}" data-i="${i}">Quitar</button>`}</div>
-          <div class="grid">${f.cols.map(c => renderField(c, data, `${path}.${i}.${c.k}`, ro)).join('')}</div>
+          <div class="card-head"><b>${esc(f.item)} ${i + 1}</b>${ro || i < (f.filas || 0) || arr.length <= (f.min || 0) ? '' : `<button type="button" class="link-del" data-del="${path}" data-i="${i}">Quitar</button>`}</div>
+          <div class="grid">${f.cols.map(c => c.rowIf && !c.rowIf(arr[i] || {}) ? '' : renderField(c, data, `${path}.${i}.${c.k}`, ro)).join('')}</div>
         </div>`).join('');
-      return `<div class="fld list">${f.label ? `<h3 class="sec-title">${esc(f.label)}</h3>` : ''}${cards}${ro ? '' : `<button type="button" class="btn ghost" data-add="${path}">${esc(f.add)}</button>`}</div>`;
+      return `<div class="fld list">${f.label ? `<h3 class="sec-title">${esc(f.label)}</h3>` : ''}${f.hint ? `<p class="hint" style="margin-top:0">${esc(f.hint)}</p>` : ''}${cards}${ro ? '' : `<button type="button" class="btn ghost" data-add="${path}">${esc(f.add)}</button>`}</div>`;
     }
   }
   return '';

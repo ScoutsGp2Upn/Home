@@ -372,6 +372,12 @@ const API = (() => {
 // Los ciclos enviados o aprobados no deben traslaparse.
 // Informe mensual ('informe_AAAA-MM', un registro por sección y mes): usa el mismo flujo draft -> sent -> approved por mayoría (no publica ciclo oficial). Un informe aprobado se bloquea; cualquier scouter de la sección lo puede reabrir con un motivo (vote 'reopen').
 function mesaSufijo_(id) { return String(id).slice(12); }
+// Calendario del ciclo: actividades [{id, f, ff, tipo, txt}] con fecha. Se limpia lo que llega del cliente.
+function calCicloData_(d) {
+  var items = ((d && d.items) || []).filter(function (x) { return x && /^\d{4}-\d{2}-\d{2}$/.test(String(x.f || '')); }).slice(0, 80).map(function (x) {
+    return { id: String(x.id || '').slice(0, 24), f: x.f, ff: /^\d{4}-\d{2}-\d{2}$/.test(String(x.ff || '')) && x.ff > x.f ? x.ff : '', tipo: String(x.tipo || '').slice(0, 40), txt: String(x.txt || '').slice(0, 120), v: Number(x.v) || 0 }; });
+  return { periodo: (d && d.periodo) || null, items: items };
+}
 function mesaPeriodoErr_(p) {
   var re = /^\d{4}-(0[1-9]|1[0-2])$/;
   if (!p || !re.test(p.ini || '') || !re.test(p.fin || '')) return 'Falta el periodo del ciclo: Enero–Abril, Mayo–Agosto o Septiembre–Diciembre';
@@ -400,7 +406,7 @@ function mesaPublicar_(recs, ex, now) {
   var aprobo = [ex.sentBy];
   ((ex.review && ex.review.req) || []).forEach(function (q) { var v = ex.review.votos[q.email]; if (v) aprobo.push(v.nombre); });
   var n = of.data.versiones.length + 1;
-  of.data.versiones.push({ v: n, final: (ex.data && ex.data.final) || [], periodo: per, at: now, envio: ex.sentBy, aprobo: aprobo });
+  of.data.versiones.push({ v: n, final: (ex.data && ex.data.final) || [], cal: (ex.data && ex.data.calendario) || [], periodo: per, at: now, envio: ex.sentBy, aprobo: aprobo });
   of.data.periodo = per;
   of.updated = now;
   ex.status = 'approved'; ex.version = n; ex.approvedAt = now;
@@ -414,6 +420,7 @@ function infVerificar_(recs, d) {
 }
 // Guardar / enviar / retirar el envío / nueva versión. Devuelve el registro a guardar.
 function mesaPut_(recs, ex, r, me, scouters, now, sec) {
+  if (r.type === 'calciclo') return { id: r.id, type: 'calciclo', sec: sec, status: 'open', data: calCicloData_(r.data), updated: now, by: me.nombre, byEmail: me.email };   // ajustes de fecha del calendario aprobado: no pasan por la Mesa
   var st = ex ? ex.status : 'draft', want = r.status === 'sent' ? 'sent' : 'draft';
   if (ex && ex.type === 'informe' && st === 'approved') return ex;   // un informe aprobado está bloqueado: se reabre con un motivo
   if (ex && ex.type === 'informe' && st === 'sent' && want === 'draft' && ex.sentByEmail !== me.email) return ex;   // en validación solo quien lo envió puede retirarlo
@@ -588,8 +595,25 @@ function sesionParaJoven_(r, email) {
 // Calendario: lo que se publica de cada programa para los scouters de las otras secciones (solo fecha, hora, tipo, lugar, eje y estado)
 function calEvento_(sec, r) {
   var d = r.data || {};
-  if (r.type === 'evento') return { sec: 'Grupo', id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: 'Reunión', lugar: d.lugar || '', eje: '', titulo: d.titulo || '', notas: d.notas || '', estado: 'validada', upd: r.updated || 0, del: !!r.deleted };
+  if (r.type === 'evento') return { sec: 'Grupo', id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: 'Reunión', lugar: d.lugar || '', eje: '', titulo: d.titulo || '', notas: d.notas || '', cat: d.cat || '', estado: 'validada', upd: r.updated || 0, del: !!r.deleted };
   return { sec: sec, id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: d.tipo || 'Reunión', lugar: d.lugar || '', eje: (d.prog && d.prog.eje) || '', estado: (r.asis && r.asis.estado) || 'borrador' };
+}
+// Calendario del ciclo de una sección para los scouters de las otras: el del ciclo aprobado (con los ajustes de 'calciclo_') y las propuestas del ciclo en trabajo
+function calCiclos_(sec, recs) {
+  var out = [];
+  function add(it, est, cid) { if (!it || !/^\d{4}-\d{2}-\d{2}$/.test(it.f || '')) return; out.push({ sec: sec, id: 'cal|' + cid + '|' + (it.id || it.f), k: 'ciclo', fecha: it.f, ff: it.ff || '', hora: '', tipo: it.tipo || '', titulo: it.txt || '', lugar: '', eje: '', estado: est, cid: cid }); }
+  recs.forEach(function (r) {
+    if (r.deleted) return;
+    if (r.type === 'cicloOficial' && r.data && r.data.versiones && r.data.versiones.length) {
+      var suf = String(r.id).slice(12), cc = null; recs.forEach(function (x) { if (x.type === 'calciclo' && !x.deleted && x.id === 'calciclo' + suf) cc = x; });
+      var L = r.data.versiones[r.data.versiones.length - 1];
+      if (cc && !(Number(cc.updated) > Number(L.at))) cc = null;   // los ajustes solo valen si son posteriores a la última versión aprobada
+      ((cc && cc.data && cc.data.items) || L.cal || []).forEach(function (it) { add(it, 'aprobado', suf); });
+    } else if (r.type === 'cicloSeccion' && r.status !== 'approved' && r.data && r.data.calendario) {
+      r.data.calendario.forEach(function (it) { add(it, r.status === 'sent' ? 'enviado' : 'borrador', String(r.id).slice(12)); });
+    }
+  });
+  return out;
 }
 // Las actividades de Scouters y Dirigentes se guardan igual en las 4 secciones: se deja una sola copia (la más reciente) y se descartan las eliminadas
 function calUnicos_(ev) {
@@ -612,7 +636,7 @@ function calUnicos_(ev) {
       const u = session && session.user || {}, recs = demoSecRead(sec).filter(r => !r.deleted && r.type !== 'lock');
       if (u.rol === 'scout') {
         const clan = sec === 'Clan' && u.seccion === 'Clan';   // el Clan arma sus propios programas: ve las sesiones completas y la lista de integrantes
-        const out = recs.filter(r => r.type === 'cicloOficial' || (r.type === 'sesion' && (clan || (r.asis && r.asis.estado === 'validada')))).map(r => r.type === 'sesion' ? (clan ? r : sesionParaJoven_(r, u.email)) : ({ id: r.id, type: r.type, sec: r.sec, status: r.status, updated: r.updated, data: { periodo: r.data.periodo || null, versiones: r.data.versiones.slice(-1) } }));
+        const out = recs.filter(r => r.type === 'cicloOficial' || r.type === 'calciclo' || (r.type === 'sesion' && (clan || (r.asis && r.asis.estado === 'validada')))).map(r => r.type === 'calciclo' ? r : r.type === 'sesion' ? (clan ? r : sesionParaJoven_(r, u.email)) : ({ id: r.id, type: r.type, sec: r.sec, status: r.status, updated: r.updated, data: { periodo: r.data.periodo || null, versiones: r.data.versiones.slice(-1) } }));
         if (clan) out.push({ id: 'miembros', type: 'miembros', sec, data: (CONFIG.DEMO_USERS || []).filter(x => x.rol === 'scout' && x.seccion === 'Clan').map(x => ({ email: x.email, nombre: x.nombre })) });
         out.push(misInsignias_(recs, u.email, sec));
         return out;
@@ -629,7 +653,7 @@ function calUnicos_(ev) {
     if (u.rol !== 'scouter') throw new Error('Solo los scouters ven el calendario de todas las secciones');
     if (isDemo()) {
       const eventos = [];
-      ['Manada', 'Tropa', 'Comunidad', 'Clan'].forEach(sec => demoSecRead(sec).filter(r => r.data && r.data.fecha && ((!r.deleted && r.type === 'sesion') || r.type === 'evento')).forEach(r => eventos.push(calEvento_(sec, r))));
+      ['Manada', 'Tropa', 'Comunidad', 'Clan'].forEach(sec => { const recs = demoSecRead(sec); recs.filter(r => r.data && r.data.fecha && ((!r.deleted && r.type === 'sesion') || r.type === 'evento')).forEach(r => eventos.push(calEvento_(sec, r))); calCiclos_(sec, recs).forEach(e => eventos.push(e)); });
       return { eventos: calUnicos_(eventos), fallas: [] };
     }
     const ep = getActiveEndpoints(), propia = [u.seccion, ...demoAsig(u.asignados)].find(x => x && getEndpointForSection(x)) || (ep[0] && ep[0].sec);
@@ -655,7 +679,7 @@ function calUnicos_(ev) {
         if (isDemo()) {
           const recs = demoSecRead(sec), i = recs.findIndex(x => x.id === record.id), ex = i >= 0 ? recs[i] : null;
           if (op === 'del' && !ex) continue;
-          const rec = { id: record.id, type: 'evento', sec, updated: Date.now(), by: u.nombre || 'demo', data: op === 'del' ? ex.data : { titulo: String(d.titulo).trim().slice(0, 80), fecha: d.fecha, hora: d.hora || '', lugar: String(d.lugar || '').slice(0, 80), notas: String(d.notas || '').slice(0, 200) } };
+          const rec = { id: record.id, type: 'evento', sec, updated: Date.now(), by: u.nombre || 'demo', data: op === 'del' ? ex.data : { titulo: String(d.titulo).trim().slice(0, 80), fecha: d.fecha, hora: d.hora || '', lugar: String(d.lugar || '').slice(0, 80), notas: String(d.notas || '').slice(0, 200), cat: d.cat === 'prov' ? 'prov' : '' } };
           if (op === 'del') rec.deleted = true;
           if (i >= 0) recs[i] = rec; else recs.push(rec);
           localStorage.setItem(demoSecKey(sec), JSON.stringify(recs));
@@ -762,7 +786,8 @@ function calUnicos_(ev) {
       if (!secEscribeSes(u, sec) || (u.rol === 'scout' && record.type !== 'sesion')) throw new Error('Sin permiso para editar esta sección');
       if (String(record.id).indexOf('cicloOficial') === 0 || String(record.id).indexOf('lock_') === 0 || (record.type === 'sesion') !== (String(record.id).indexOf('ses_') === 0)
         || (record.type === 'cicloSeccion' && !/^cicloSeccion(_[A-Za-z0-9-]{1,24})?$/.test(record.id))
-        || (record.type === 'informe') !== /^informe_\d{4}-(0[1-9]|1[0-2])$/.test(record.id)) throw new Error('Registro no válido');
+        || (record.type === 'informe') !== /^informe_\d{4}-(0[1-9]|1[0-2])$/.test(record.id)
+        || (record.type === 'calciclo') !== /^calciclo_[A-Za-z0-9-]{1,24}$/.test(record.id)) throw new Error('Registro no válido');
       if (record.deleted && ex && record.type === 'cicloSeccion' && (ex.status !== 'draft' || ex.version)) throw new Error('Solo se puede eliminar un ciclo en borrador que nunca se aprobó');
       if (record.deleted && ex && record.type === 'informe' && ex.status !== 'draft') throw new Error('Solo se puede eliminar un informe en borrador');
       const lk = recs.find(x => x.id === 'lock_' + record.id);

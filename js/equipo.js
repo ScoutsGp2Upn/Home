@@ -90,6 +90,7 @@ function eqGente() {
 
 function eqDraw() {
   const s = S.eq, hoy = invHoy(), C = s.C = eqCalc(s.movs, hoy), st = C.stats;
+  if (grupoRO() && GRUPO_SOLO_ADMIN.includes(s.tab)) s.tab = 'equipo';
   const tabs = EQ_TABS.map(([id, t]) => `<button class="btn ${s.tab === id ? '' : 'sec'}" data-eq-tab="${id}" style="padding:6px 12px;font-size:13px;border-radius:14px">${t}${id === 'prestamos' && st.prestados ? ` (${st.prestados})` : ''}</button>`).join('');
   const av = [];
   if (st.vencidos) av.push(`<b>${st.vencidos}</b> ${st.vencidos === 1 ? 'préstamo vencido' : 'préstamos vencidos'}`);
@@ -104,6 +105,8 @@ function eqDraw() {
     <div id="eq-form-box"></div><div id="eq-tabc"></div>`;
   ({ equipo: eqEquipo, prestamos: eqPrestamos, agregar: eqAgregar, historial: eqHistorial }[s.tab] || eqEquipo)(C);
   if (s.form) eqFormPinta();
+  grupoQuitaEscritura($('#inv-body'));
+  if (grupoRO()) $('#inv-body').insertAdjacentHTML('afterbegin', '<div class="hint" style="margin-bottom:10px">👁 Solo consulta: los administradores capturan los movimientos.</div>');
 }
 
 const eqBtn = 'padding:3px 10px;font-size:12px';
@@ -151,9 +154,9 @@ function eqEquipo(C) {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><input id="eq-q" type="search" placeholder="🔍 Buscar (nombre, detalle, lugar, quién lo tiene)…" value="${esc(s.q)}" style="flex:1;min-width:200px;padding:8px 12px;border:1px solid var(--bd);border-radius:8px">
       <select id="eq-cat" style="padding:8px;border:1px solid var(--bd);border-radius:8px">${cats.map(c => `<option value="${esc(c)}"${s.cat === c ? ' selected' : ''}>${c === 'todas' ? 'Todas las categorías' : esc(c)}</option>`).join('')}</select>
       <select id="eq-est" style="padding:8px;border:1px solid var(--bd);border-radius:8px">${opt('activos', 'En uso (sin bajas)')}${opt('todos', 'Todos')}${opt('bueno', '🟢 Bueno')}${opt('medio', '🟡 Medio')}${opt('roto', '🔴 Roto')}${opt('baja', '⚫ De baja')}${opt('fuera', '🤝 Prestados')}${opt('disp', '✅ Disponibles')}${opt('alertas', '⚠ Con alertas')}</select></div>
-    <div id="eq-lista">${h || (C.lista.length ? '<p class="empty">Sin resultados con esos filtros.</p>' : '<div class="panel"><b>Todavía no hay equipo registrado.</b><p class="empty" style="margin:6px 0 0">Ve a <b>➕ Agregar</b> para dar de alta tus casas de campaña, estufetas, banderas, etc. Con «Alta rápida» puedes pegar una lista completa.</p></div>')}</div>`;
+    <div id="eq-lista">${h || (C.lista.length ? '<p class="empty">Sin resultados con esos filtros.</p>' : '<div class="panel"><b>Todavía no hay equipo registrado.</b><p class="empty" style="margin:6px 0 0">' + (grupoRO() ? 'Los administradores lo dan de alta.' : 'Ve a <b>➕ Agregar</b> para dar de alta tus casas de campaña, estufetas, banderas, etc. Con «Alta rápida» puedes pegar una lista completa.') + '</p></div>')}</div>`;
 }
-function eqListaDraw() { const C = S.eq.C; const q = $('#eq-q'), pos = q ? q.selectionStart : 0; eqEquipo(C); const n = $('#eq-q'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }
+function eqListaDraw() { const C = S.eq.C; const q = $('#eq-q'), pos = q ? q.selectionStart : 0; eqEquipo(C); grupoQuitaEscritura($('#eq-tabc')); const n = $('#eq-q'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }
 
 function eqPrestamos(C) {
   const hoy = invHoy(), por = {};
@@ -215,6 +218,7 @@ function eqDefForm(kind, ctx, C) {
   return defs[kind]();
 }
 function eqAbre(kind, ctx = {}) {
+  if (grupoRO()) return toast('Solo los administradores capturan en el Inventario físico', 3500);
   const s = S.eq; if (ctx.id && !s.C.arts[ctx.id]) return toast('No se encontró el artículo');
   s.form = { kind, ctx, ...eqDefForm(kind, ctx, s.C) }; eqFormPinta(); const b = $('#eq-form'); if (b) b.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
@@ -340,10 +344,10 @@ document.addEventListener('click', async e => {
 document.addEventListener('input', e => {
   if (S.eqModo !== 'fisico' || !S.eq || !S.eq.C || !e.target.closest || !e.target.closest('#inv-body')) return;
   if (e.target.id === 'eq-q') { S.eq.q = e.target.value; eqListaDraw(); }
-  else if (e.target.id === 'eq-hq') { S.eq.hq = e.target.value; const pos = e.target.selectionStart; eqHistorial(S.eq.C); const n = $('#eq-hq'); n.focus(); n.setSelectionRange(pos, pos); }
+  else if (e.target.id === 'eq-hq') { S.eq.hq = e.target.value; const pos = e.target.selectionStart; eqHistorial(S.eq.C); grupoQuitaEscritura($('#eq-tabc')); const n = $('#eq-hq'); n.focus(); n.setSelectionRange(pos, pos); }
 });
 document.addEventListener('change', e => {
   if (S.eqModo !== 'fisico' || !S.eq || !S.eq.C || !e.target.closest || !e.target.closest('#inv-body')) return;
-  if (e.target.id === 'eq-cat') { S.eq.cat = e.target.value; eqEquipo(S.eq.C); }
-  else if (e.target.id === 'eq-est') { S.eq.est = e.target.value; eqEquipo(S.eq.C); }
+  if (e.target.id === 'eq-cat') { S.eq.cat = e.target.value; eqEquipo(S.eq.C); grupoQuitaEscritura($('#eq-tabc')); }
+  else if (e.target.id === 'eq-est') { S.eq.est = e.target.value; eqEquipo(S.eq.C); grupoQuitaEscritura($('#eq-tabc')); }
 });

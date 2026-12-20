@@ -210,15 +210,15 @@ const SC_INFO = {
   aviso: ['✈ Aviso de salida', 'Excursiones, campamentos y otras salidas: participantes, transporte y croquis', '#0e7490'],
   evaluacion: ['⭐ Evaluación', 'Evalúa cómo salió cada programa', '#b45309'],
   informes: ['📊 Informes Mensuales', 'Informe del mes, finanzas y consolidado', '#be185d'],
-  inventario: ['📦 Inventario', 'Insignias y distintivos (existencias, compras y conteos) e Inventario físico (casas de campaña, estufetas… con su estado y a cargo de quién están). Solo administradores', '#a16207'],
-  finanzas: ['💰 Finanzas', 'Cuotas de membresía, ingresos, gastos y saldo del Grupo (cobro, becas, adeudos). Solo administradores', '#047857'],
+  inventario: ['📦 Inventario', 'Insignias y distintivos (existencias, compras y conteos) e Inventario físico (casas de campaña, estufetas… con su estado y a cargo de quién están). Los administradores lo capturan; los demás scouters lo consultan', '#a16207'],
+  finanzas: ['💰 Finanzas', 'Cuotas de membresía, ingresos, gastos y saldo del Grupo (cobro, becas, adeudos). Los administradores lo capturan; los demás scouters lo consultan', '#047857'],
   catalogo: ['📚 Guía de progresión', 'Actividades, especialidades e insignias por sección', '#15803d'],
   calendario: ['📅 Calendario', 'Reuniones, salidas y campamentos por mes', '#0369a1']
 };
 function scouterTabs() {
   const isGlobal = me() && (me().asignados.indexOf('*') > -1 || me().email === 'mic2.uruapan@scouts.org.mx' || me().email === 'admin.me.gp2.uruapan@gmail.com');
   const ids = isGlobal ? ['membresia', 'ciclos', 'consolidacion', 'programa', 'aviso', 'evaluacion', 'informes', 'inventario', 'finanzas', 'catalogo', 'calendario']
-    : ['membresia', 'programa', 'aviso', 'evaluacion', 'informes', 'consolidacion', 'catalogo', 'calendario'];
+    : ['membresia', 'programa', 'aviso', 'evaluacion', 'informes', 'consolidacion', 'inventario', 'finanzas', 'catalogo', 'calendario'];   // Inventario y Finanzas: los scouters que no son administradores solo consultan
   return ids.map(id => ({ id, label: SC_INFO[id][0], sub: SC_INFO[id][1], color: SC_INFO[id][2] }));
 }
 
@@ -288,10 +288,10 @@ async function scAvisos(u) {
     const { isGlobal } = sesSecciones(u), m = (await API.scouts()).filter(x => x.rol !== 'scouter' && x.rol !== 'inactivo' && (isGlobal || secs.includes(x.seccion || '')));
     poner('membresia', pl(m.length, 'integrante activo', 'integrantes activos'));
   } catch (e) { /* sin avisos de membresía */ }
-  if (document.getElementById('av-finanzas')) {
+  if (calEsAdmin() && document.getElementById('av-finanzas')) {
     try { const g = await API.grupoGet('finanzas'), n = g.movs.filter(m => m.status === 'pending' && m.byEmail !== g.me).length; poner('finanzas', n ? pl(n, 'movimiento por validar', 'movimientos por validar') : ''); } catch (e) { /* sin avisos de finanzas */ }
   }
-  if (document.getElementById('av-inventario')) {
+  if (calEsAdmin() && document.getElementById('av-inventario')) {
     try { const g = await API.grupoGet('inventario'), n = g.movs.filter(m => m.status === 'pending' && m.byEmail !== g.me).length; poner('inventario', n ? pl(n, 'movimiento por validar', 'movimientos por validar') : ''); } catch (e) { /* sin avisos de inventario */ }
   }
 }
@@ -1076,6 +1076,8 @@ const CAL_GRUPO_COL = { bg: '#ede9fe', c: '#5b21b6', bd: '#c4b5fd' };
 const CAL_PROV_COL = { bg: '#ccfbf1', c: '#0f766e', bd: '#5eead4' };
 const CAL_ORD_COL = { bg: '#f8fafc', c: '#64748b', bd: '#e2e8f0' };
 const calEsGP = x => x === 'Grupo' || x === 'Provincia';
+// Columnas a las que va una actividad de un administrador: las que marcó (secciones y/o Scouters y Dirigentes); sin marcas (actividades anteriores) = solo Scouters y Dirigentes
+const calColsDe = e => { const l = (Array.isArray(e.secs) ? e.secs : []).filter(x => CAL_SECS.includes(x) || x === 'Grupo'); return l.length ? l : ['Grupo']; };
 const calPuedeSec = sec => { const u = me(); return !!u && u.rol === 'scouter' && !!API.secEscribe(u, sec); };
 // De dónde sale el periodo de un ciclo a partir de su id ('_2027-ENE' o '_2027-ENE-B' -> { ini:'2027-01', fin:'2027-04' })
 const calPerDeCid = cid => { const m = /^_?(\d{4})-([A-Z]{3})/.exec(String(cid || '')), i = m ? MESES_ABR.indexOf(m[2]) : -1; if (i < 0) return null; const ini = m[1] + '-' + String(i + 1).padStart(2, '0'); return { ini, fin: mesMas(ini, 3) }; };
@@ -1093,9 +1095,11 @@ function calPrep(raw, extra) {
     if (e.k === 'ciclo') {
       if (e.estado === 'aprobado') { const k = e.sec + '|' + e.cid; if (!ciclos.has(k)) ciclos.set(k, { sec: e.sec, cid: e.cid, per: calPerDeCid(e.cid), items: [] }); ciclos.get(k).items.push({ f: e.fecha, ff: e.ff }); }
       calDiasDe({ f: e.fecha, ff: e.ff }).forEach(d => { if (!tieneProg(e.sec, d)) out.push({ ...e, fecha: d, f0: e.fecha, cont: d !== e.fecha }); });
-    } else out.push(e.sec === 'Grupo' && e.cat === 'prov' ? { ...e, sec: 'Provincia' } : e);
+    } else if (e.sec === 'Grupo' && e.cat !== 'prov') calColsDe(e).forEach(c => out.push({ ...e, sec: c, gev: true }));   // una actividad del administrador se ve en cada columna marcada
+    else out.push(e.sec === 'Grupo' && e.cat === 'prov' ? { ...e, sec: 'Provincia' } : e);
   });
-  ciclos.forEach(c => { if (c.per) calOrdinarias(c.items, c.per).forEach(f => { if (!tieneProg(c.sec, f)) out.push({ sec: c.sec, id: 'ord|' + c.cid + '|' + f, k: 'ord', fecha: f, tipo: CAL_ORD, cid: c.cid, estado: 'aprobado', hora: '', lugar: '', eje: '', titulo: '' }); }); });
+  const gDia = new Set(out.filter(e => e.gev).map(e => e.sec + '|' + e.fecha));   // si la sección tiene una actividad de grupo ese día no se marca «Actividad ordinaria»
+  ciclos.forEach(c => { if (c.per) calOrdinarias(c.items, c.per).forEach(f => { if (!tieneProg(c.sec, f) && !gDia.has(c.sec + '|' + f)) out.push({ sec: c.sec, id: 'ord|' + c.cid + '|' + f, k: 'ord', fecha: f, tipo: CAL_ORD, cid: c.cid, estado: 'aprobado', hora: '', lugar: '', eje: '', titulo: '' }); }); });
   return out;
 }
 const calEsAdmin = () => { const u = me(); return !!u && u.rol === 'scouter' && ((u.asignados || []).indexOf('*') > -1 || u.email === 'mic2.uruapan@scouts.org.mx' || u.email === 'admin.me.gp2.uruapan@gmail.com'); };
@@ -1123,7 +1127,7 @@ function calFiltrados(eventos, scouter) {
     .sort((x, y) => x.fecha.localeCompare(y.fecha) || (x.hora || '').localeCompare(y.hora || ''));
 }
 function calControlesHtml(eventos, scouter) {
-  const cuenta = m => eventos.filter(e => e.k !== 'ord' && e.fecha.startsWith(S.calAnio + '-') && calMesDe(e) === m && (!scouter || S.calSecs[e.sec])).length;
+  const cuenta = m => eventos.filter((e, i, a) => e.k !== 'ord' && e.fecha.startsWith(S.calAnio + '-') && calMesDe(e) === m && (!scouter || S.calSecs[e.sec]) && (!e.gev || a.findIndex(x => x.gev && x.id === e.id && S.calSecs[x.sec]) === i)).length;
   const todos = MESES_LARGO.every((_, i) => S.calMeses.includes(i + 1));
   return `<div class="panel" style="margin-bottom:12px;padding:12px">
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
@@ -1150,9 +1154,9 @@ function calTablaHtml(eventos, scouter) {
       </tbody></table></div></div>`;
   }
   const cols = CAL_COLS.filter(x => S.calSecs[x]), fechas = [...new Set(evs.map(e => e.fecha))];
-  const dup = []; evs.forEach(e => { if (!e.k && !calEsGP(e.sec) && evs.filter(o => !o.k && o.sec === e.sec && o.fecha === e.fecha).length > 1 && !dup.some(d => d.sec === e.sec && d.fecha === e.fecha)) dup.push(e); });
+  const dup = []; evs.forEach(e => { if (!e.k && !e.gev && !calEsGP(e.sec) && evs.filter(o => !o.k && !o.gev && o.sec === e.sec && o.fecha === e.fecha).length > 1 && !dup.some(d => d.sec === e.sec && d.fecha === e.fecha)) dup.push(e); });
   const celda = es => !es.length ? `<td style="${td}background:#fff;color:#94a3b8;text-align:center">-</td>` : `<td style="${td}line-height:1.35">${es.map(e => {
-    const g = calEsGP(e.sec), ci = e.k === 'ciclo', od = e.k === 'ord', k = g ? (e.sec === 'Provincia' ? CAL_PROV_COL : CAL_GRUPO_COL) : od ? CAL_ORD_COL : ci ? calTipoCol(CAL_A_SES[e.tipo] || 'Otro') : calTipoCol(e.tipo);
+    const g = calEsGP(e.sec) || !!e.gev, ci = e.k === 'ciclo', od = e.k === 'ord', k = g ? (e.sec === 'Provincia' ? CAL_PROV_COL : CAL_GRUPO_COL) : od ? CAL_ORD_COL : ci ? calTipoCol(CAL_A_SES[e.tipo] || 'Otro') : calTipoCol(e.tipo);
     const bor = (!g && !ci && !od && e.estado === 'borrador') || (ci && e.estado !== 'aprobado'), ed = g && calEsAdmin(), edc = (od || (ci && e.estado === 'aprobado')) && calPuedeSec(e.sec);
     const attr = ed ? ` data-cal-grupo="${esc(e.id)}" title="Toca para editar"` : edc ? (od ? ` data-cal-ord="${esc(e.fecha)}" data-cid="${esc(e.cid)}" data-sec="${esc(e.sec)}" title="Toca para planear una actividad este día"` : ` data-cal-ciclo="${esc(e.id)}" data-cid="${esc(e.cid)}" data-sec="${esc(e.sec)}" title="Toca para cambiar la fecha, editar o quitar"`) : '';
     const cuerpo = g ? `<b>${esc(e.hora || '')}${e.hora ? ' · ' : ''}${esc(e.titulo)}</b>${e.lugar ? ' · ' + esc(e.lugar) : ''}${e.notas ? `<br><small>${esc(e.notas)}</small>` : ''}`
@@ -1200,13 +1204,16 @@ async function calCargaProv(hecho) {
   hecho();
 }
 
-// Alta, edición y baja de una actividad de Scouters y Dirigentes (solo administradores). Se comparte con los scouters de las 4 secciones.
+// Alta, edición y baja de una actividad del grupo con las secciones involucradas, o de una fecha de Provincia (solo administradores). Se comparte con los scouters de las 4 secciones.
 function calGrupoDialog(ev, hecho, cat) {
-  const SUG = ['Consejo de grupo', 'Junta de scouters Manada', 'Junta de scouters Tropa', 'Junta de scouters Comunidad', 'Junta de scouters Clan', 'Junta de Comité de Grupo', 'Capacitación de scouters', 'Campamento provincial', 'Consejo de provincia'];
-  const m = document.createElement('div'), esProv = ev ? ev.sec === 'Provincia' : cat === 'prov'; m.className = 'modal';
-  m.innerHTML = `<div class="box"><h3 style="margin-top:0">${ev ? 'Editar' : 'Nueva'} ${esProv ? 'fecha de Provincia' : 'actividad de Scouters y Dirigentes'}</h3>
-    <p style="margin:0 0 8px;font-size:13px;color:var(--mut)">Se verá en el calendario de todos los scouters de las 4 secciones. Los jóvenes no la ven. Las fechas de Provincia no obligan al grupo: sirven para tenerlas claras al planear el ciclo.</p>
-    <label class="lbl">Tipo</label><select id="cg-c"><option value=""${esProv ? '' : ' selected'}>Scouters y Dirigentes (del grupo)</option><option value="prov"${esProv ? ' selected' : ''}>Provincia / Estado</option></select>
+  const SUG = ['Consejo de grupo', 'Junta de scouters Manada', 'Junta de scouters Tropa', 'Junta de scouters Comunidad', 'Junta de scouters Clan', 'Junta de Comité de Grupo', 'Capacitación de scouters', 'Actividad de servicio', 'Campamento de grupo', 'Festejo de grupo', 'Campamento provincial', 'Consejo de provincia'];
+  const m = document.createElement('div'), esProv = ev ? (ev.cat === 'prov' || ev.sec === 'Provincia') : cat === 'prov', marcadas = ev && !esProv ? calColsDe(ev) : [...CAL_SECS, 'Grupo']; m.className = 'modal';
+  m.innerHTML = `<div class="box"><h3 style="margin-top:0">${ev ? 'Editar' : 'Nueva'} ${esProv ? 'fecha de Provincia' : 'actividad del grupo'}</h3>
+    <p style="margin:0 0 8px;font-size:13px;color:var(--mut)">Marca las secciones involucradas: la actividad aparece en el calendario de cada una (los scouters de las 4 secciones la ven). La fecha puede ser de cualquier ciclo. Los jóvenes no la ven. Las fechas de Provincia no obligan al grupo: sirven para tenerlas claras al planear el ciclo.</p>
+    <label class="lbl">Tipo</label><select id="cg-c"><option value=""${esProv ? '' : ' selected'}>Actividad del grupo (secciones y/o scouters)</option><option value="prov"${esProv ? ' selected' : ''}>Provincia / Estado</option></select>
+    <div id="cg-secs"${esProv ? ' style="display:none"' : ''}><label class="lbl">Secciones involucradas</label>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px"><button type="button" class="btn sec" id="cg-todas" style="padding:3px 10px;min-height:0;font-size:12px">Todo el grupo (4 secciones + scouters)</button><button type="button" class="btn sec" id="cg-ninguna" style="padding:3px 10px;min-height:0;font-size:12px">Quitar todas</button></div>
+      ${[...CAL_SECS, 'Grupo'].map(x => `<label class="chk"><input type="checkbox" data-cg-sec="${x}"${marcadas.includes(x) ? ' checked' : ''}> ${x === 'Grupo' ? 'Scouters y Dirigentes' : esc(x)}</label>`).join('')}</div>
     <label class="lbl">Actividad</label><input id="cg-t" list="cg-sug" maxlength="80" placeholder="Ej. Consejo de grupo" value="${esc(ev ? ev.titulo : '')}"><datalist id="cg-sug">${SUG.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <label class="lbl">Fecha</label><input type="date" id="cg-f" value="${esc(ev ? ev.fecha : '')}">
     <label class="lbl">Hora de inicio</label><input type="time" id="cg-h" value="${esc(ev ? ev.hora : '')}">
@@ -1224,13 +1231,19 @@ function calGrupoDialog(ev, hecho, cat) {
     } catch (e) { toast(e.message, 4000); if (b) b.disabled = false; }
   };
   $('#cg-x', m).onclick = () => m.remove();
+  const sc = () => [...m.querySelectorAll('[data-cg-sec]')];
+  $('#cg-c', m).onchange = e => { $('#cg-secs', m).style.display = e.target.value === 'prov' ? 'none' : ''; };
+  $('#cg-todas', m).onclick = () => sc().forEach(x => { x.checked = true; });
+  $('#cg-ninguna', m).onclick = () => sc().forEach(x => { x.checked = false; });
   $('#cg-ok', m).onclick = () => {
     const titulo = $('#cg-t', m).value.trim(), fecha = $('#cg-f', m).value;
     if (!titulo) return toast('Escribe el nombre de la actividad');
     if (!fecha) return toast('Elige la fecha');
-    fin('put', { id: ev ? ev.id : 'evt_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'evento', data: { titulo, fecha, hora: $('#cg-h', m).value, lugar: $('#cg-l', m).value.trim(), notas: $('#cg-n', m).value.trim(), cat: $('#cg-c', m).value } }, fecha);
+    const cat = $('#cg-c', m).value, secs = cat === 'prov' ? [] : sc().filter(x => x.checked).map(x => x.dataset.cgSec);
+    if (cat !== 'prov' && !secs.length) return toast('Marca al menos una sección o Scouters y Dirigentes');
+    fin('put', { id: ev ? ev.id : 'evt_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type: 'evento', data: { titulo, fecha, hora: $('#cg-h', m).value, lugar: $('#cg-l', m).value.trim(), notas: $('#cg-n', m).value.trim(), cat, secs } }, fecha);
   };
-  const d = $('#cg-del', m); if (d) d.onclick = () => { if (confirm('¿Eliminar esta actividad del calendario de todos los scouters?')) fin('del', { id: ev.id, data: {} }, null); };
+  const d = $('#cg-del', m); if (d) d.onclick = () => { if (confirm('¿Eliminar esta actividad de los calendarios de todas las secciones involucradas?')) fin('del', { id: ev.id, data: {} }, null); };
 }
 async function viewCalendario() {
   setHeader(); app().className = 'wide';
@@ -1239,7 +1252,7 @@ async function viewCalendario() {
   app().innerHTML = `${scouterTabBar('calendario')}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <div><h2 style="margin:0">Calendario de actividades</h2><small style="color:var(--mut)">Se llena solo con los programas de cada sección: fecha, hora de inicio, tipo, lugar y eje temático.</small></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">${calEsAdmin() ? '<button class="btn" id="btnGrupoEv" style="padding:7px 12px;font-size:13px">➕ Actividad de Scouters y Dirigentes</button><button class="btn" id="btnProvEv" style="padding:7px 12px;font-size:13px;background:#0f766e;border-color:#0f766e">🔷 Fecha de Provincia</button><button class="btn sec" id="btnProvCarga" style="padding:7px 12px;font-size:13px">📥 Cargar calendario de Provincia 2027</button>' : ''}<button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${calEsAdmin() ? '<button class="btn" id="btnGrupoEv" style="padding:7px 12px;font-size:13px">➕ Actividad del grupo / secciones</button><button class="btn" id="btnProvEv" style="padding:7px 12px;font-size:13px;background:#0f766e;border-color:#0f766e">🔷 Fecha de Provincia</button><button class="btn sec" id="btnProvCarga" style="padding:7px 12px;font-size:13px">📥 Cargar calendario de Provincia 2027</button>' : ''}<button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button></div></div>
     <div id="cal-main"><p class="empty">Cargando el calendario…</p></div>`;
   bindTabBarEvents();
   $('#btnExportCal').onclick = () => window.print();
@@ -1259,7 +1272,7 @@ async function viewCalendario() {
     if (c) { const e = evs.find(x => x.id === c.dataset.calCiclo); if (e) calCicloEditar({ sec: c.dataset.sec, cid: c.dataset.cid, itemId: String(e.id).split('|')[2], fecha: e.f0 }, raw); }
     else if (o) calCicloEditar({ sec: o.dataset.sec, cid: o.dataset.cid, itemId: '', fecha: o.dataset.calOrd }, raw);
   };
-  calPintar(el, evs, true, r.fallas && r.fallas.length ? `<div class="hint" style="background:#fee2e2;color:#991b1b;margin-bottom:8px">⚠ No se pudo leer el calendario de: <b>${esc(r.fallas.join(', '))}</b>. Se muestran las demás secciones.</div>` : '');
+  calPintar(el, evs, true, r.fallas && r.fallas.length ? `<div class="hint" style="background:#fee2e2;color:#991b1b;margin-bottom:8px">⚠ No se pudo leer el calendario de: <b>${esc(r.fallas.join(', '))}</b>. Se muestran las demás secciones.${r.motivos ? `<br><small>${r.fallas.map(s => esc(s + ': ' + (r.motivos[s] || ''))).join(' · ')}</small>` : ''}</div>` : '');
 }
 // Mover, editar, quitar o agregar una actividad del calendario del ciclo ya aprobado (desde el Calendario general). Los ajustes se guardan en 'calciclo_<ciclo>' y no vuelven a pasar por la Mesa.
 // o = { sec, cid, itemId ('' = actividad nueva ese día), fecha }; raw = eventos de calPublico (para mostrar qué hay ese día en otras secciones, Provincia y Grupo)
@@ -2118,6 +2131,7 @@ async function sesAcc(accion) {
   if (motivo === null) return;
   if ((accion === 'cambios' || accion === 'reabrir') && !String(motivo).trim()) return toast('Escribe el motivo.', 3500);
   if (accion === 'enviar') {
+    if (!r.data.hora) { const h = document.querySelector('[data-sf="hora"]'); if (h) { h.scrollIntoView({ block: 'center' }); h.focus(); } return toast('Falta la hora de inicio del programa. Captúrala antes de enviarlo a validar.', 5000); }
     if (!confirm('Al enviarla, la asistencia, la cuota, la fecha y el tipo quedan bloqueados mientras se validan. ¿Enviar?')) return;
     if (!(await sesPersist(r))) return;
   }
@@ -2161,6 +2175,7 @@ function sesPdfPractico(s, r) {
 }
 async function sesPdf(kind) {
   const s = S.ses, r = s && s.list.find(x => x.id === s.abierta); if (!r) return;
+  if (kind !== 'aviso' && !r.data.hora) { const h = document.querySelector('[data-sf="hora"]'); if (h && !h.disabled) { h.scrollIntoView({ block: 'center' }); h.focus(); } return toast('Falta la hora de inicio del programa. Captúrala antes de generar el PDF.', 5000); }
   const btn = document.querySelector(`[data-ses-pdf="${kind}"]`), txt0 = btn && btn.textContent; if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
   try {
     if (s.puede && (!sesBloq(r) || r._avisoSucio)) await sesPersist();
@@ -2323,6 +2338,7 @@ function drawSesDetalle() {
       <span><button class="btn sec" data-ses-pdf="oficial" style="padding:7px 13px;min-height:0;font-size:13px" title="Formato oficial P6.3 de la ASMAC, rellenado">📄 PDF oficial (P6.3)</button> <button class="btn sec" data-ses-pdf="practico" style="padding:7px 13px;min-height:0;font-size:13px" title="Tabla minuto a minuto para usar durante la actividad">📋 Programa práctico</button></span>
       <span id="ses-estado" style="font-size:12px;color:var(--mut);align-self:center"></span></div>
     <div class="panel" style="border-left:5px solid ${C.color}">
+      <div id="ses-sinhora" class="hint" style="background:#fee2e2;border-color:#fca5a5;color:#991b1b;margin:0 0 10px;${ed && !d.hora ? '' : 'display:none'}">⚠ <b>Falta la hora de inicio.</b> Captúrala: el programa no se puede enviar a validar ni imprimir sin ella.</div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         ${fld('Fecha', `<input type="date" data-sf="fecha" value="${esc(d.fecha || '')}"${disA}>`)}
         ${fld('Hora de inicio', `<input type="time" data-sf="hora" value="${esc(d.hora || '')}"${dis}>`)}
@@ -2360,6 +2376,7 @@ function drawSesDetalle() {
 function sesHorasDom() {
   const s = S.ses, r = s && s.list.find(x => x.id === s.abierta); if (!r) return;
   const d = r.data, P = sesProg(d), hrs = sesHoras(d), totMin = hrs.reduce((a, h) => a + h.dur, 0);
+  const sh = $('#ses-sinhora'); if (sh) sh.style.display = d.hora ? 'none' : '';
   P.bloques.forEach((b, i) => { const el = document.querySelector(`[data-bhora="${b.id}"]`); if (el) el.textContent = sesHoraTxt(hrs[i], b); });
   const mt = $('#ses-mats'); if (mt) mt.innerHTML = esc(sesMateriales(d)) || '<span style="color:var(--mut)">Escribe el “Material” en cada bloque y aparecerá aquí.</span>';
   const t = $('#ses-tot'); if (t) t.innerHTML = P.bloques.length ? `Duración total: <b>${sesDurTxt(totMin)}</b>${hrs[0].ini != null ? ` · ${sesHm(hrs[0].ini)} a ${sesHm(hrs[hrs.length - 1].fin)}` : ' · captura la hora de inicio para ver los horarios'}` : '';
@@ -2442,7 +2459,7 @@ async function sesClick(e) {
       data: { fecha: proximoSabado(), tipo: av ? 'Salida' : 'Reunión', lugar: av ? '' : 'Local Scout', hora: '', acts: [], notas: '', asistencia: {}, cuota: {},
         prog: { eje: '', objetivo: '', materiales: '', seguridad: [], anexos: '', responsable: '', contribuye: [], bloques: [] } } };
     if (av) r.data.aviso = { fuera: true }; sesAplicarCal(s, r.data);
-    s.list.push(r); s.abierta = S.sesAbierta = r.id; s.mes = S.sesMes = r.data.fecha.slice(0, 7); drawSesiones(); window.scrollTo(0, 0); return sesPersist(r);
+    s.list.push(r); s.abierta = S.sesAbierta = r.id; s.mes = S.sesMes = r.data.fecha.slice(0, 7); drawSesiones(); window.scrollTo(0, 0); toast('⚠ Captura la hora de inicio: el programa no se puede enviar a validar ni imprimir sin ella.', 6000); return sesPersist(r);
   }
   if (t('[data-ses-evaluar]')) { await sesPersist(); S.evalSec = s.sec; S.evalAbierta = s.abierta; return viewEvaluacion(); }
   const r = s.list.find(x => x.id === s.abierta); if (!r || !s.puede) return;

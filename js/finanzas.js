@@ -133,11 +133,31 @@ async function finLeerDir() {
   for (const sec of FIN_SECS) { try { const rs = await API.secGet(sec), r = rs.find(x => x.type === 'membresia'); if (r && r.data && (r.data.personas || []).length) return r.data.personas; } catch (e) { /* se prueba con otra sección */ } }
   return null;
 }
+// Nombre sin acentos, mayúsculas ni espacios de más, y sin importar el orden de las palabras
+const finKey = t => invNorm(t).replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
 // El vencimiento de un adulto que se edita en Membresía (hoja Usuarios) manda sobre el del directorio cuando es más reciente
 function finVenceAdultos(personas, usuarios) {
-  const k = t => invNorm(t).replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');   // sin acentos, mayúsculas ni espacios de más, y sin importar el orden de las palabras
+  const k = finKey;
   const v = {}; (usuarios || []).forEach(u => { if (u.vence && (!v[k(u.nombre)] || u.vence > v[k(u.nombre)])) v[k(u.nombre)] = u.vence; });
   return personas.map(p => { const x = p.adulto && v[k(p.nombre)]; return x && x > (p.vence || '') ? { ...p, vence: x } : p; });
+}
+// Renovaciones capturadas en Finanzas que la hoja Usuarios (lo que ven los scouters, p. ej. en el Aviso de salida) todavía no tiene
+function finSyncPend(B, usuarios) {
+  const idx = {}; (usuarios || []).forEach(u => { if (u.email && u.rol !== 'inactivo') idx[finKey(u.nombre)] = u; });
+  const out = [];
+  Object.keys(B.renov || {}).forEach(cum => { const p = (B.dir || {})[cum.toUpperCase()], u = p && idx[finKey(p.nombre)]; if (u && B.renov[cum] > (u.vence || '')) out.push({ u, nombre: p.nombre, vence: B.renov[cum], antes: u.vence || '' }); });
+  return out.sort((a, b) => a.nombre.localeCompare(b.nombre));
+}
+async function finSyncMembresia() {
+  if (grupoRO()) return;
+  const s = S.fin, pend = finSyncPend(s.B, s.usuarios);
+  if (!pend.length || !confirm(`Se actualizará el vencimiento de ${pend.length} integrante${pend.length === 1 ? '' : 's'} en Membresía para que los scouters lo vean al día (p. ej. en el Aviso de salida). ¿Continuar?`)) return;
+  let ok = 0, mal = 0;
+  for (const x of pend) { try { await API.addUser({ email: x.u.email, nombre: x.u.nombre, rol: x.u.rol, seccion: x.u.seccion || '', vence: x.vence }); ok++; } catch (e) { mal++; } }
+  S.scouts = [];
+  try { s.usuarios = await API.scouts(); } catch (e) { /* se queda con la lista anterior */ }
+  toast(mal ? `Se actualizaron ${ok}; ${mal} no se pudieron (revisa tu conexión y vuelve a intentar)` : `Membresía actualizada: ${ok} vencimiento${ok === 1 ? '' : 's'} ✓`, 4000);
+  finDraw();
 }
 async function viewFinanzas(tab) {
   setHeader(); app().className = 'wide';
@@ -147,7 +167,7 @@ async function viewFinanzas(tab) {
   bindTabBarEvents();
   try {
     const [g, inv, dir, us] = await Promise.all([API.grupoGet('finanzas'), API.grupoGet('inventario').catch(() => ({ movs: [] })), finLeerDir(), API.scouts().catch(() => [])]);
-    s.movs = g.movs; s.admins = g.admins; s.me = g.me; s.invMovs = inv.movs; s.personas = finVenceAdultos(dir || [], us);
+    s.movs = g.movs; s.admins = g.admins; s.me = g.me; s.invMovs = inv.movs; s.usuarios = us; s.personas = finVenceAdultos(dir || [], us);
   } catch (e) {
     $('#fin-body').innerHTML = `<div class="panel"><b>No se pudo abrir Finanzas.</b><p class="empty" style="margin:6px 0 0">${esc(e.message)}</p><button class="btn" id="fin-reintentar" style="margin-top:10px">Reintentar</button></div>`;
     $('#fin-reintentar').onclick = () => viewFinanzas();
@@ -159,10 +179,11 @@ const finPend = s => (s.movs || []).filter(m => m.status === 'pending');
 function finCalcS() { const s = S.fin; s.B = finBase(s.movs, s.personas, s.invMovs, finHoy()); if (!s.B.anios.includes(s.anio)) s.B.anios.push(s.anio); s.B.anios.sort(); s.R = finAnio(s.B, s.anio); return s.R; }
 
 function finDraw() {
-  const s = S.fin, R = finCalcS(), B = s.B, pend = finPend(s), porMi = pend.filter(m => m.byEmail !== s.me).length;
+  const s = S.fin, ro = grupoRO(), R = finCalcS(), B = s.B, pend = finPend(s), porMi = ro ? 0 : pend.filter(m => m.byEmail !== s.me).length;
+  if (ro && GRUPO_SOLO_ADMIN.includes(s.tab)) s.tab = 'resumen';
   const anios = [...new Set([...B.anios, finYear(finHoy()) + 1])].sort();
   const tabs = FIN_TABS.map(([id, t]) => `<button class="btn ${s.tab === id ? '' : 'sec'}" data-fin-tab="${id}" style="padding:6px 12px;font-size:13px;border-radius:14px">${t}${id === 'validar' && pend.length ? ` (${pend.length})` : ''}</button>`).join('');
-  const solo = s.admins <= 1 ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">Solo hay <b>un administrador</b> configurado: los movimientos se aprueban al capturarlos. Con dos o más, los valida otro.</div>` : '';
+  const solo = s.admins <= 1 && !ro ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">Solo hay <b>un administrador</b> configurado: los movimientos se aprueban al capturarlos. Con dos o más, los valida otro.</div>` : '';
   const sinDir = !B.dirOk ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">Todavía no hay directorio de membresía. Cárgalo en <b>Membresía → 📥 Cargar listado de membresía</b>: de ahí salen el CUM, el nombre y el vencimiento de cada joven.</div>` : '';
   $('#fin-body').innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h2 style="margin:0">💰 Finanzas del Grupo</h2>
     <div style="display:flex;gap:6px;align-items:center"><label style="font-size:13px">Año <select id="fin-anio" style="padding:6px;border:1px solid var(--bd);border-radius:8px;font-weight:700">${anios.map(a => `<option${a === s.anio ? ' selected' : ''}>${a}</option>`).join('')}</select></label>
@@ -170,21 +191,27 @@ function finDraw() {
     ${solo}${sinDir}${porMi ? `<div class="panel" style="border-color:#2563eb;background:#eff6ff;margin-bottom:10px">🔔 Tienes <b>${porMi}</b> ${porMi === 1 ? 'movimiento' : 'movimientos'} de otro administrador por validar. <button class="btn" data-fin-tab="validar" style="padding:4px 10px;font-size:12px;margin-left:6px">Revisar</button></div>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${tabs}</div><div id="fin-form-box"></div><div id="fin-tabc"></div>`;
   ({ resumen: finResumen, cuotas: finCuotas, ingresos: finIngresos, gastos: finGastos, anio: finAnioTab, validar: finValidar, historial: finHistorial }[s.tab] || finResumen)(R, B);
-  if (s.form) finFormPinta();
+  if (s.form && !ro) finFormPinta();
+  grupoQuitaEscritura($('#fin-body'));
+  if (ro) $('#fin-body').insertAdjacentHTML('afterbegin', '<div class="hint" style="margin-bottom:10px">👁 Solo consulta: los administradores capturan y validan los movimientos.</div>');
 }
 
 const finStat = (l, v, c) => invStat(l, v, c);
 const finFila = (a, b, o = {}) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;${o.nb ? '' : 'border-bottom:1px solid #f0f1f3;'}"><span style="color:${o.b ? 'inherit' : 'var(--mut)'};${o.b ? 'font-weight:700' : ''}">${a}</span><strong style="color:${o.c || 'inherit'}">${b}</strong></div>`;
 
 function finResumen(R, B) {
-  const s = S.fin, T = R.T, y = R.y, vacio = !(s.movs || []).some(m => m.tipo !== 'anio' && m.tipo !== 'anula');
+  const s = S.fin, ro = grupoRO(), T = R.T, y = R.y, vacio = !ro && !(s.movs || []).some(m => m.tipo !== 'anio' && m.tipo !== 'anula');
   const carga = vacio ? `<div class="panel" style="border-color:#2563eb;background:#eff6ff;margin-bottom:10px"><b>Carga inicial.</b> Todavía no hay movimientos. Si tienes el archivo <code>finanzas_inicial.json</code> (migración del sistema anterior), cárgalo una sola vez: el otro administrador lo valida con un solo botón.
     <div style="margin-top:8px"><input type="file" id="fin-file" accept=".json,application/json"></div></div>` : '';
-  const sinCuota = !R.cfg ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">El año <b>${y}</b> todavía no tiene cuota anual definida. <button class="btn" data-fin-tab="anio" style="padding:4px 10px;font-size:12px;margin-left:6px">Definirla</button></div>` : '';
+  const sync = ro ? [] : finSyncPend(B, s.usuarios);
+  const syncHtml = sync.length ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px"><b>Vencimientos por actualizar en Membresía (${sync.length}).</b> Estas renovaciones están en Finanzas, pero en Membresía (lo que ven los scouters, p. ej. en el Aviso de salida) todavía aparece el vencimiento anterior:
+    <div style="margin-top:6px;font-size:13px">${sync.map(x => `${esc(x.nombre)} <small style="color:var(--mut)">${esc(x.antes || 'sin fecha')} → <b>${esc(x.vence)}</b></small>`).join(' · ')}</div>
+    <button class="btn" data-fin-sync="1" style="margin-top:8px;padding:5px 12px;font-size:13px">Actualizar en Membresía</button></div>` : '';
+  const sinCuota = !R.cfg && !ro ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">El año <b>${y}</b> todavía no tiene cuota anual definida. <button class="btn" data-fin-tab="anio" style="padding:4px 10px;font-size:12px;margin-left:6px">Definirla</button></div>` : '';
   const dedeben = R.deben.slice().sort((a, b) => b.debe - a.debe).slice(0, 12);
   const prev = [...R.rows.filter(r => r.prevTotal > 0).map(r => ({ n: r.nombre, sec: r.sec, t: r.prevTotal, d: r.previos, o: r.obs, baja: false })), ...R.bajas.filter(b => b.total > 0).map(b => ({ n: b.nombre, sec: b.seccion, t: b.total, d: b.deudas, o: b.nota, baja: true }))];
   const pend = (B.gastos || []).filter(g => !g.pagado && finYear(g.fecha) === y);
-  $('#fin-tabc').innerHTML = `${carga}${sinCuota}
+  $('#fin-tabc').innerHTML = `${carga}${syncHtml}${sinCuota}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${finStat('Saldo arrastrado', finMon(T.saldoIni))}${finStat('Ingresos del año', finMon(T.ingresos), '#15803d')}${finStat('Gastos pagados', finMon(T.egr), '#b91c1c')}${finStat('Saldo', finMon(T.saldoFin), T.saldoFin >= 0 ? '#3b1d8a' : '#b91c1c')}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
     <div class="panel" style="margin:0"><h3 style="margin-top:0">Resumen financiero ${y}</h3>
@@ -325,6 +352,7 @@ function finDefForm(kind, ctx) {
   return defs[kind]();
 }
 function finAbre(kind, ctx = {}) {
+  if (grupoRO()) return toast('Solo los administradores capturan en Finanzas', 3500);
   const s = S.fin; if (['beca', 'renueva', 'obs', 'adeudo', 'baja', 'pago'].includes(kind) && !finRowOf(ctx.cum)) return toast('No se encontró a la persona');
   s.form = { kind, ctx, ...finDefForm(kind, ctx) }; finFormPinta(); const b = $('#fin-form'); if (b) b.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
@@ -376,6 +404,7 @@ async function finRecargar(tab) {
 
 // ---------- Carga inicial (migración) ----------
 async function finCargaInicial(file) {
+  if (grupoRO()) return;
   let d; try { d = JSON.parse(await file.text()); } catch (e) { return toast('El archivo no es un JSON válido', 3500); }
   if (!d || !Array.isArray(d.movs) || !d.movs.length || !/^[A-Za-z0-9_-]{3,40}$/.test(d.lote || '')) return toast('El archivo no es una migración de Finanzas', 3500);
   const cuenta = {}; d.movs.forEach(m => { cuenta[m.tipo] = (cuenta[m.tipo] || 0) + 1; });
@@ -415,6 +444,7 @@ document.addEventListener('click', async e => {
   const s = S.fin, t = sel => e.target.closest(sel); let b;
   if ((b = t('[data-fin-tab]'))) { if (b.dataset.finEst) s.est = b.dataset.finEst; s.tab = b.dataset.finTab; s.form = null; return finDraw(); }
   if (t('#fin-ref')) return viewFinanzas();
+  if (t('[data-fin-sync]')) return finSyncMembresia();
   if ((b = t('[data-fin-pdf]'))) return finPdf(b);
   if ((b = t('[data-fin-sec]'))) { s.sec = b.dataset.finSec; return finDraw(); }
   if ((b = t('[data-fin-new]'))) return finAbre(b.dataset.finNew, { cum: b.dataset.cum, ref: b.dataset.ref });

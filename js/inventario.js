@@ -125,6 +125,13 @@ function invCalc(movs, informes) {
 // ================= Pantalla =================
 const invHoy = () => isoLocal(new Date());
 const invNuevoId = () => 'mv_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+// Inventario, Finanzas e Inventario físico: los administradores capturan y validan; los demás scouters solo consultan (el servidor igual rechaza cualquier escritura)
+const grupoRO = () => !(typeof calEsAdmin === 'function' && calEsAdmin());
+const GRUPO_SOLO_ADMIN = ['registrar', 'validar', 'agregar', 'anio'];   // pestañas que escriben
+function grupoQuitaEscritura(root) {
+  if (!grupoRO()) return;
+  (root || document).querySelectorAll('[data-inv-del],[data-inv-rev],[data-inv-tab="registrar"],[data-inv-tab="validar"],[data-eq-new],[data-eq-dev],[data-eq-tab="agregar"],[data-fin-new],[data-fin-act],[data-fin-sync],[data-fin-alta],[data-fin-rev],[data-fin-lote],[data-fin-del],[data-fin-tab="anio"],[data-fin-tab="validar"],#fin-file').forEach(el => el.remove());
+}
 const invFecha = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const INV_TABS = [['resumen', '📋 Resumen'], ['existencias', '📦 Existencias'], ['registrar', '✍ Registrar'], ['validar', '✅ Validar'], ['historial', '🕘 Historial']];
 
@@ -154,19 +161,22 @@ const invPend = s => (s.movs || []).filter(m => m.status === 'pending');
 const invLabel = it => `${it.g} › ${it.n}`;
 
 function invDraw() {
-  const s = S.inv, C = invCalcS(), pend = invPend(s), porMi = pend.filter(m => m.byEmail !== s.me).length;
+  const s = S.inv, C = invCalcS(), pend = invPend(s), ro = grupoRO(), porMi = ro ? 0 : pend.filter(m => m.byEmail !== s.me).length;
+  if (ro && GRUPO_SOLO_ADMIN.includes(s.tab)) s.tab = 'resumen';
   const tabs = INV_TABS.map(([id, t]) => `<button class="btn ${s.tab === id ? '' : 'sec'}" data-inv-tab="${id}" style="padding:6px 12px;font-size:13px;border-radius:14px">${t}${id === 'validar' && pend.length ? ` (${pend.length})` : ''}</button>`).join('');
   const aviso = (s.fallas || []).length ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">⚠ No se pudieron leer los informes de <b>${s.fallas.join(', ')}</b>: las insignias de esas secciones no se descuentan hasta que cargue (usa 🔄).</div>` : '';
-  const solo = s.admins <= 1 ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">Solo hay <b>un administrador</b> configurado: los movimientos se aprueban al capturarlos. Con dos o más, los valida otro.</div>` : '';
+  const solo = s.admins <= 1 && !ro ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px">Solo hay <b>un administrador</b> configurado: los movimientos se aprueban al capturarlos. Con dos o más, los valida otro.</div>` : '';
   $('#inv-body').innerHTML = `${typeof eqModoBar === 'function' ? eqModoBar('insignias') : ''}<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h2 style="margin:0">📦 Inventario del Grupo</h2>
     <div style="display:flex;gap:6px"><button class="btn sec" data-inv-pdf="1" style="padding:7px 12px;font-size:13px">📄 PDF del inventario</button><button class="btn sec" id="inv-ref" style="padding:7px 12px;font-size:13px" title="Recargar">🔄</button></div></div>
     ${aviso}${solo}${porMi ? `<div class="panel" style="border-color:#2563eb;background:#eff6ff;margin-bottom:10px">🔔 Tienes <b>${porMi}</b> ${porMi === 1 ? 'movimiento' : 'movimientos'} de otro administrador por validar. <button class="btn" data-inv-tab="validar" style="padding:4px 10px;font-size:12px;margin-left:6px">Revisar</button></div>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${tabs}</div><div id="inv-tabc"></div>`;
   ({ resumen: invResumen, existencias: invExist, registrar: invRegistrar, validar: invValidar, historial: invHistorial }[s.tab] || invResumen)(C);
+  grupoQuitaEscritura($('#inv-body'));
+  if (ro) $('#inv-body').insertAdjacentHTML('afterbegin', '<div class="hint" style="margin-bottom:10px">👁 Solo consulta: los administradores capturan y validan los movimientos.</div>');
 }
 
 function invStat(l, v, c) { return `<div class="panel" style="flex:1;min-width:130px;margin:0;padding:10px 12px"><div style="font-size:12px;color:var(--mut)">${l}</div><div style="font-size:22px;font-weight:800;color:${c || 'inherit'}">${v}</div></div>`; }
-function invSinConteoAviso(st) { return st.sinConteo > 100 ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px"><b>Todavía no hay un conteo físico validado.</b> Cuenta las piezas que tienes y captúralas en <b>✍ Registrar → 🔢 Conteo físico</b>. A partir de ahí el inventario se mantiene solo con las entregas de los informes.</div>` : ''; }
+function invSinConteoAviso(st) { return st.sinConteo > 100 ? `<div class="panel" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:10px"><b>Todavía no hay un conteo físico validado.</b> ${grupoRO() ? 'Los administradores lo capturan en Registrar → Conteo físico.' : 'Cuenta las piezas que tienes y captúralas en <b>✍ Registrar → 🔢 Conteo físico</b>.'} A partir de ahí el inventario se mantiene solo con las entregas de los informes.</div>` : ''; }
 
 function invResumen(C) {
   const st = C.stats, it = C.items, s = S.inv;
@@ -271,6 +281,7 @@ function invRegistrar(C) {
 function invLeerForm() { const s = S.inv; s.fecha = ($('#inv-f') || {}).value || invHoy(); s.nota = (($('#inv-nota') || {}).value || '').trim(); }
 
 async function invEnviar() {
+  if (grupoRO()) return toast('Solo los administradores capturan en el Inventario', 3500);
   const s = S.inv, C = s.calc, T = s.tipo; invLeerForm();
   const mov = { id: invNuevoId(), tipo: T, fecha: s.fecha, nota: s.nota, lineas: [] };
   if (T === 'conteo') {

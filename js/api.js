@@ -539,6 +539,7 @@ function sesAplicar_(ex, me, accion, motivo, scouters, now, ev) {
   if (accion === 'visto') { ex.hist.forEach(function (h) { if (h.email !== me.email) h.vistos[me.email] = now; }); return ex; }
   if (accion === 'enviar') {
     if (est !== 'borrador') throw new Error('El programa ya fue enviado o está validado');
+    if (!/^\d{2}:\d{2}$/.test(String((ex.data && ex.data.hora) || ''))) throw new Error('Falta la hora de inicio del programa: captúrala antes de enviarlo a validar');
     if (!Object.keys((ex.data && ex.data.asistencia) || {}).length) throw new Error('Marca la asistencia de al menos un integrante antes de enviar el programa a validar');
     if (!esScouter && !scouters.length) throw new Error('La sección no tiene scouters que validen el programa');
     asis.estado = 'enviada'; asis.envio = { nombre: me.nombre, email: me.email, at: now }; asis.votos = {}; delete asis.pedido;
@@ -592,10 +593,12 @@ function sesionParaJoven_(r, email) {
   return { id: r.id, type: 'sesion', sec: r.sec, updated: r.updated, data: { fecha: d.fecha, hora: d.hora, tipo: d.tipo, lugar: d.lugar, prog: sesProgJoven_(d),
     mine: ok ? { a: (d.asistencia || {})[em] || '', c: (d.cuota || {})[em] || null } : { a: '', c: null } } };
 }
+// Columnas del calendario a las que va una actividad del administrador: secciones (Manada, Tropa, Comunidad, Clan) y/o 'Grupo' (Scouters y Dirigentes). Vacío = las de Provincia o las anteriores a esta función (solo Scouters y Dirigentes)
+function calSecsEv_(s) { var ok = ['Manada', 'Tropa', 'Comunidad', 'Clan', 'Grupo'], out = []; (Array.isArray(s) ? s : []).forEach(function (x) { if (ok.indexOf(x) > -1 && out.indexOf(x) < 0) out.push(x); }); return out; }
 // Calendario: lo que se publica de cada programa para los scouters de las otras secciones (solo fecha, hora, tipo, lugar, eje y estado)
 function calEvento_(sec, r) {
   var d = r.data || {};
-  if (r.type === 'evento') return { sec: 'Grupo', id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: 'Reunión', lugar: d.lugar || '', eje: '', titulo: d.titulo || '', notas: d.notas || '', cat: d.cat || '', estado: 'validada', upd: r.updated || 0, del: !!r.deleted };
+  if (r.type === 'evento') return { sec: 'Grupo', id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: 'Reunión', lugar: d.lugar || '', eje: '', titulo: d.titulo || '', notas: d.notas || '', cat: d.cat || '', secs: calSecsEv_(d.secs), estado: 'validada', upd: r.updated || 0, del: !!r.deleted };
   return { sec: sec, id: r.id, fecha: d.fecha || '', hora: d.hora || '', tipo: d.tipo || 'Reunión', lugar: d.lugar || '', eje: (d.prog && d.prog.eje) || '', estado: (r.asis && r.asis.estado) || 'borrador' };
 }
 // Calendario del ciclo de una sección para los scouters de las otras: el del ciclo aprobado (con los ajustes de 'calciclo_') y las propuestas del ciclo en trabajo
@@ -656,11 +659,15 @@ function calUnicos_(ev) {
       ['Manada', 'Tropa', 'Comunidad', 'Clan'].forEach(sec => { const recs = demoSecRead(sec); recs.filter(r => r.data && r.data.fecha && ((!r.deleted && r.type === 'sesion') || r.type === 'evento')).forEach(r => eventos.push(calEvento_(sec, r))); calCiclos_(sec, recs).forEach(e => eventos.push(e)); });
       return { eventos: calUnicos_(eventos), fallas: [] };
     }
-    const ep = getActiveEndpoints(), propia = [u.seccion, ...demoAsig(u.asignados)].find(x => x && getEndpointForSection(x)) || (ep[0] && ep[0].sec);
-    const url = getEndpointForSection(propia);
-    if (!url) throw new Error('Sin servidor configurado');
-    const j = await call('calPublico', { sec: propia }, url);
-    return { eventos: j.eventos || [], fallas: j.fallas || [] };
+    // Lectura directa: se le pide a CADA script el calendario de su sección con el token del scouter (los 4 comparten la firma del token).
+    // Así no depende de que un script llame a otro (CAL_KEY, permiso de conexión externa, caché). 'motivos' dice por qué falló cada sección.
+    const secs = getActiveEndpoints().filter(e => e.sec !== 'default');
+    if (!secs.length) throw new Error('Sin servidor configurado');
+    const res = await Promise.allSettled(secs.map(e => call('calPublico', { sec: e.sec, directo: 1 }, e.url)));
+    const eventos = [], fallas = [], motivos = {};
+    res.forEach((r, i) => { if (r.status === 'fulfilled') eventos.push(...(r.value.eventos || [])); else { fallas.push(secs[i].sec); motivos[secs[i].sec] = String(r.reason && r.reason.message || r.reason || 'sin respuesta'); } });
+    if (fallas.length === secs.length) throw new Error(fallas.map(s => s + ': ' + motivos[s]).join(' · '));
+    return { eventos: calUnicos_(eventos), fallas, motivos };
   }
   // Actividades de "Scouters y Dirigentes": solo un administrador; se guardan en las 4 secciones (op 'put' o 'del'). Devuelve {fallas:[secciones donde no se pudo guardar]}
   async function grupoEvento(op, record) {
@@ -672,6 +679,7 @@ function calUnicos_(ev) {
       if (!String(d.titulo || '').trim()) throw new Error('Escribe el nombre de la actividad');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.fecha || ''))) throw new Error('Elige la fecha');
       if (d.hora && !/^\d{2}:\d{2}$/.test(String(d.hora))) throw new Error('Hora no válida');
+      if (d.cat !== 'prov' && !calSecsEv_(d.secs).length) throw new Error('Marca al menos una sección o Scouters y Dirigentes');
     }
     const secs = ['Manada', 'Tropa', 'Comunidad', 'Clan'], fallas = [];
     for (const sec of secs) {
@@ -679,7 +687,7 @@ function calUnicos_(ev) {
         if (isDemo()) {
           const recs = demoSecRead(sec), i = recs.findIndex(x => x.id === record.id), ex = i >= 0 ? recs[i] : null;
           if (op === 'del' && !ex) continue;
-          const rec = { id: record.id, type: 'evento', sec, updated: Date.now(), by: u.nombre || 'demo', data: op === 'del' ? ex.data : { titulo: String(d.titulo).trim().slice(0, 80), fecha: d.fecha, hora: d.hora || '', lugar: String(d.lugar || '').slice(0, 80), notas: String(d.notas || '').slice(0, 200), cat: d.cat === 'prov' ? 'prov' : '' } };
+          const rec = { id: record.id, type: 'evento', sec, updated: Date.now(), by: u.nombre || 'demo', data: op === 'del' ? ex.data : { titulo: String(d.titulo).trim().slice(0, 80), fecha: d.fecha, hora: d.hora || '', lugar: String(d.lugar || '').slice(0, 80), notas: String(d.notas || '').slice(0, 200), cat: d.cat === 'prov' ? 'prov' : '', secs: d.cat === 'prov' ? [] : calSecsEv_(d.secs) } };
           if (op === 'del') rec.deleted = true;
           if (i >= 0) recs[i] = rec; else recs.push(rec);
           localStorage.setItem(demoSecKey(sec), JSON.stringify(recs));
@@ -725,7 +733,7 @@ function calUnicos_(ev) {
   const grupoUrl = () => { const u = String(CONFIG.GRUPO_URL || '').trim(); if (!u) throw new Error('Falta la dirección del script del Grupo (GRUPO_URL en js/config.js)'); return u; };
   async function grupoGet(doc) {
     const u = session && session.user || {};
-    if (!esAdminU(u)) throw new Error('Solo los administradores pueden usar Inventario y Finanzas');
+    if (!esAdminU(u) && u.rol !== 'scouter') throw new Error('Solo los scouters pueden consultar Inventario y Finanzas');   // los administradores capturan; los demás scouters solo consultan
     if (isDemo()) return { movs: demoGrupoRead(doc), admins: demoAdmins(), me: u.email };
     const j = await call('grupoGet', { doc }, grupoUrl());
     return { movs: j.movs || [], admins: j.admins || 1, me: j.me || u.email };

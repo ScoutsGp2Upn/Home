@@ -107,3 +107,21 @@ body[data-sec=Clan]{--p:#de211f;--p2:#a61513;--lila:#fca5a5;--bg:#fff1f1;--bd:#f
 .col h4 em{font-style:normal;flex:1}
 .col h4 .ico{width:28px;height:28px;object-fit:contain;margin-right:6px}
 .sb-txt h2{color:#fff;margin:0}
+
+/* Calendario: Imprimir / PDF solo de la tabla, horizontal (calImprimir en app.js agrega body.imp-cal y @page) */
+.cal-imp-tit{display:none}
+@media print{
+  body.imp-cal #hdr,body.imp-cal .bar,body.imp-cal #toast{display:none!important}
+  body.imp-cal #app>:not(#cal-main){display:none!important}
+  body.imp-cal #cal-main>:not(#cal-tabla):not(.cal-imp-tit){display:none!important}
+  body.imp-cal,body.imp-cal main{background:#fff!important}
+  body.imp-cal main{max-width:none;padding:0}
+  body.imp-cal .cal-imp-tit{display:block;font-size:14px;font-weight:700;margin:0 0 6px;color:#3b1f8c}
+  body.imp-cal #cal-tabla .hint{display:none}
+  body.imp-cal #cal-tabla div{max-height:none!important;overflow:visible!important}
+  body.imp-cal #cal-tabla table{min-width:0!important;width:100%}
+  body.imp-cal #cal-tabla thead{position:static!important;display:table-header-group}
+  body.imp-cal #cal-tabla tr{break-inside:avoid;page-break-inside:avoid}
+  body.imp-cal #cal-tabla th,body.imp-cal #cal-tabla td{padding:3px 5px!important;font-size:9.5px!important;min-width:0!important}
+  body.imp-cal *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}

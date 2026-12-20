@@ -1173,11 +1173,34 @@ function calTablaHtml(eventos, scouter) {
         ${cols.map(x => celda(evs.filter(e => e.sec === x && e.fecha === f))).join('')}</tr>`; }).join('')}
       </tbody></table></div></div>`;
 }
+// Última vista del calendario del scouter (año, meses y secciones): se recuerda en este dispositivo
+const calVistaKey = () => 'bs_calvista_' + ((me() || {}).email || '');
+function calGuardaVista() { try { localStorage.setItem(calVistaKey(), JSON.stringify({ y: S.calAnio, m: S.calMeses, s: S.calSecs })); } catch (e) {} }
+function calCargaVista() {
+  try {
+    const v = JSON.parse(localStorage.getItem(calVistaKey()) || 'null');
+    if (v && Number.isInteger(v.y) && Array.isArray(v.m) && v.m.some(x => Number.isInteger(x) && x >= 1 && x <= 12)) {
+      S.calAnio = v.y; S.calMeses = v.m.filter(x => Number.isInteger(x) && x >= 1 && x <= 12);
+      if (v.s && typeof v.s === 'object') { S.calSecs = S.calSecs || {}; CAL_COLS.forEach(k => { if (typeof v.s[k] === 'boolean') S.calSecs[k] = v.s[k]; }); }
+      return;
+    }
+  } catch (e) {}
+  S.calAnio = null; S.calMeses = null;
+}
+// Imprimir / PDF: solo la tabla (con un título), en horizontal tamaño carta; el CSS 'body.imp-cal' esconde el resto
+function calImprimir() {
+  const t = document.querySelector('.cal-imp-tit');
+  if (t) { const todos = MESES_LARGO.every((_, i) => S.calMeses.includes(i + 1)); t.textContent = `Calendario de actividades ${S.calAnio}${todos ? '' : ' · ' + S.calMeses.map(m => MESES_LARGO[m - 1]).join(', ')} · Grupo 2 Paricutín, Uruapan`; }
+  const st = document.createElement('style'); st.textContent = '@page{size:letter landscape;margin:8mm}'; document.head.appendChild(st);
+  document.body.classList.add('imp-cal');
+  const fin = () => { document.body.classList.remove('imp-cal'); st.remove(); window.removeEventListener('afterprint', fin); };
+  window.addEventListener('afterprint', fin); window.print();
+}
 // Dibuja controles y tabla dentro de 'el'; los botones redibujan y el buscador solo cambia la tabla
 function calPintar(el, eventos, scouter, aviso) {
   calInicia(eventos);
-  el.innerHTML = `${aviso || ''}${calControlesHtml(eventos, scouter)}<div id="cal-tabla">${calTablaHtml(eventos, scouter)}</div>`;
-  const re = () => calPintar(el, eventos, scouter, aviso), on = (sel, fn) => el.querySelectorAll(sel).forEach(b => { b.onclick = () => fn(b); });
+  el.innerHTML = `${aviso || ''}${calControlesHtml(eventos, scouter)}<div class="cal-imp-tit"></div><div id="cal-tabla">${calTablaHtml(eventos, scouter)}</div>`;
+  const re = () => { calPintar(el, eventos, scouter, aviso); if (scouter) calGuardaVista(); }, on = (sel, fn) => el.querySelectorAll(sel).forEach(b => { b.onclick = () => fn(b); });
   const q = $('#calSearchInput'); if (q) q.oninput = e => { S.calQ = e.target.value; $('#cal-tabla').innerHTML = calTablaHtml(eventos, scouter); };
   on('[data-cal-mes]', b => { const m = Number(b.dataset.calMes), i = S.calMeses.indexOf(m); if (i > -1) S.calMeses.splice(i, 1); else { S.calMeses.push(m); S.calMeses.sort((x, y) => x - y); } re(); });
   on('[data-cal-anio]', b => { S.calAnio += Number(b.dataset.calAnio); S.calMeses = null; re(); });
@@ -1248,14 +1271,14 @@ function calGrupoDialog(ev, hecho, cat) {
 async function viewCalendario() {
   setHeader(); app().className = 'wide';
   const f = S.calForzar; S.calForzar = null;   // tras guardar una actividad de Scouters y Dirigentes se abre su mes
-  if (f) { S.calAnio = f.y; if (Array.isArray(S.calMeses) && !S.calMeses.includes(f.m)) S.calMeses.push(f.m); } else { S.calAnio = null; S.calMeses = null; }
+  if (f) { S.calAnio = f.y; if (Array.isArray(S.calMeses) && !S.calMeses.includes(f.m)) S.calMeses.push(f.m); } else calCargaVista();
   app().innerHTML = `${scouterTabBar('calendario')}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <div><h2 style="margin:0">Calendario de actividades</h2><small style="color:var(--mut)">Se llena solo con los programas de cada sección: fecha, hora de inicio, tipo, lugar y eje temático.</small></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">${calEsAdmin() ? '<button class="btn" id="btnGrupoEv" style="padding:7px 12px;font-size:13px">➕ Actividad del grupo / secciones</button><button class="btn" id="btnProvEv" style="padding:7px 12px;font-size:13px;background:#0f766e;border-color:#0f766e">🔷 Fecha de Provincia</button><button class="btn sec" id="btnProvCarga" style="padding:7px 12px;font-size:13px">📥 Cargar calendario de Provincia 2027</button>' : ''}<button class="btn sec" id="btnExportCal" style="padding:7px 12px;font-size:13px">📥 Imprimir / PDF</button></div></div>
     <div id="cal-main"><p class="empty">Cargando el calendario…</p></div>`;
   bindTabBarEvents();
-  $('#btnExportCal').onclick = () => window.print();
+  $('#btnExportCal').onclick = calImprimir;
   const nb = $('#btnGrupoEv'); if (nb) nb.onclick = () => calGrupoDialog(null, viewCalendario);
   const np = $('#btnProvEv'); if (np) np.onclick = () => calGrupoDialog(null, viewCalendario, 'prov');
   const nc = $('#btnProvCarga'); if (nc) nc.onclick = () => calCargaProv(viewCalendario);
